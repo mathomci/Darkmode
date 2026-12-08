@@ -526,28 +526,34 @@ function calcularRepassesMes(){
 function calcularFinanceiro(){
   var saldo = 0;
   (DB.contas||[]).slice(1).forEach(function(r){
-    var v = parseNum(cell(r,1));
+    if(/^total/i.test(cell(r,0))) return;
+    var v = parseNum(cell(r,2));
     if(v !== null) saldo += v;
-  });
-  var faturas = 0;
-  (DB.faturas||[]).slice(1).forEach(function(r){
-    var v = parseNum(cell(r,1));
-    if(v !== null) faturas += v;
   });
   var receitas = 0;
   (DB.repassesFuturos||[]).slice(1).forEach(function(r){
+    if(!cell(r,0)) return;
+    if(cell(r,4).toLowerCase().indexOf('receita') !== 0) return;
+    if(cell(r,6).toLowerCase().indexOf('conclu') === 0) return;
     var v = parseNum(cell(r,2));
     if(v !== null) receitas += v;
   });
-  var repasses = calcularRepassesMes();
-  var liquidez = saldo + receitas - faturas - repasses;
+  var faturas = 0;
+  (DB.faturas||[]).slice(1).forEach(function(r){
+    if(/^total/i.test(cell(r,0))) return;
+    var v = parseNum(cell(r,1));
+    if(v !== null) faturas += v;
+  });
   var limiteTotal = 0, limiteDisponivel = 0;
   (DB.limites||[]).slice(1).forEach(function(r){
-    var t = parseNum(cell(r,2));
-    var d = parseNum(cell(r,3));
+    if(!cell(r,0)) return;
+    var t = parseNum(cell(r,1));
+    var d = parseNum(cell(r,2));
     if(t !== null) limiteTotal += t;
     if(d !== null) limiteDisponivel += d;
   });
+  var repasses = calcularRepassesMes();
+  var liquidez = saldo + receitas - faturas - repasses;
   var comprometimento = limiteTotal > 0 ? ((limiteTotal - limiteDisponivel) / limiteTotal) * 100 : 0;
   return { saldo:saldo, receitas:receitas, faturas:faturas, repasses:repasses, liquidez:liquidez, limiteTotal:limiteTotal, limiteDisponivel:limiteDisponivel, comprometimento:comprometimento };
 }
@@ -742,15 +748,20 @@ function renderMesAtual(){
 }
 
 function renderContas(){
-  const rows=(DB.contas||[]).slice(1);
-  let t='<thead><tr><th>Conta</th><th>Tipo</th><th>Saldo</th><th>Detalhe</th></tr></thead><tbody>';
-  rows.forEach(r=>{
-    const n=parseNum(cell(r,2));
-    const isTotal=/^total/i.test(cell(r,0));
-    t+=`<tr class="${isTotal?'hl':''}"><td>${esc(cell(r,0))}</td><td>${esc(cell(r,1))}</td><td>${n!==null?fmtBRL(n):esc(cell(r,2))}</td><td>${esc(cell(r,3))}</td></tr>`;
+  var el = document.getElementById('contasTable');
+  if(!el) return;
+  var t = '<thead><tr><th>Conta</th><th>Tipo</th><th>Saldo</th><th>Detalhe</th></tr></thead><tbody>';
+  var total = 0;
+  (DB.contas||[]).slice(1).forEach(function(r){
+    var nome = cell(r,0);
+    if(!nome) return;
+    var v = parseNum(cell(r,2));
+    var isTotal = /^total/i.test(nome);
+    if(!isTotal && v !== null) total += v;
+    t += '<tr' + (isTotal ? ' class="hl"' : '') + '><td>' + esc(nome) + '</td><td>' + esc(cell(r,1)) + '</td><td>' + (v !== null ? fmtBRL(v) : '—') + '</td><td style="white-space:normal;color:var(--txt2);font-size:12px">' + esc(cell(r,3)) + '</td></tr>';
   });
-  const el=document.getElementById('contasTable');
-  if(el) el.innerHTML=t+'</tbody>';
+  t += '</tbody>';
+  el.innerHTML = t;
 }
 
 function renderChart(){
@@ -775,44 +786,38 @@ function renderChart(){
 }
 
 function renderCredit(){
-  const rows=(DB.limites||[]).slice(1);
-  const fats=(DB.faturas||[]).slice(1);
-  let html='';
-  rows.forEach(r=>{
-    const name=cell(r,0);
-    const key=CARD_KEY[name]||name.split(' ')[0].toLowerCase();
-    const total=parseNum(cell(r,1)), disp=parseNum(cell(r,2));
-    const pctDisp=parseNum(cell(r,3)), status=cell(r,4);
-    const uso=pctDisp!==null?100-pctDisp:0;
-    const fatRow=fats.find(f=>cell(f,0).toLowerCase().startsWith(name.toLowerCase().split(' ')[0]));
-    const fat=parseNum(fatRow?cell(fatRow,1):''), venc=fatRow?cell(fatRow,2):'';
-    const color=uso>80?'var(--red)':uso>50?'var(--orange)':'var(--blue)';
-    const st=status.toLowerCase();
-    const tag=st==='crítico'?'t-red':st==='alerta'?'t-orange':st==='normal'?'t-blue':'t-grey';
-    const c1=name.startsWith('Bradesco')?'#38bdf8':name.startsWith('Inter')?'#f87171':name.startsWith('Mercado')?'#fb923c':name.startsWith('Riachuelo')?'#f472b6':'#64748b';
-    html+=`<div class="glass cc" style="--cc1:${c1}">
-      <div class="top"><span class="name">${esc(name)}</span><span class="tag ${tag}">${esc(status)}</span></div>
-      <div class="fatura">${fat!==null?fmtBRL(fat):'—'}</div>
-      <div class="venc">Fatura do mês · Venc ${esc(venc||'—')}</div>
-      <div class="prog"><div class="prog-fill" style="width:${Math.min(100,uso).toFixed(1)}%;background:${color}"></div></div>
-      <div class="lim"><span>Uso: ${uso.toFixed(1).replace('.',',')}%</span><span>Disp: ${disp!==null?fmtBRL(disp):'—'} / ${total!==null?fmtBRL(total):'—'}</span></div>
-      <div style="display:flex;gap:8px;margin-top:12px;position:relative;flex-wrap:wrap">
-        <button class="btn" style="padding:6px 12px;font-size:12px" onclick="pagarCartao('${esc(key)}','${esc(name)}')">Pagamento efetuado</button>
-        <button class="btn" style="padding:6px 12px;font-size:12px;color:var(--orange);border-color:rgba(251,146,60,.4)" onclick="desfazerPagamento('${esc(key)}','${esc(name)}')">Desfazer</button>
-      </div>
-    </div>`;
-  });
-  const cg=document.getElementById('ccGrid');
-  if(cg) cg.innerHTML=html;
-  let t='<thead><tr><th>Cartão</th><th>Limite Total</th><th>Disponível</th><th>% Disponível</th><th>Status</th></tr></thead><tbody>';
-  rows.forEach(r=>{
-    const total=parseNum(cell(r,1)), disp=parseNum(cell(r,2));
-    const st=cell(r,4).toLowerCase();
-    const tag=st==='crítico'?'t-red':st==='alerta'?'t-orange':st==='normal'?'t-blue':'t-grey';
-    t+=`<tr><td>${esc(cell(r,0))}</td><td>${total!==null?fmtBRL(total):'—'}</td><td>${disp!==null?fmtBRL(disp):'—'}</td><td>${esc(cell(r,3))}</td><td><span class="tag ${tag}">${esc(cell(r,4))}</span></td></tr>`;
-  });
-  const lt=document.getElementById('limTable');
-  if(lt) lt.innerHTML=t+'</tbody>';
+  var grid = document.getElementById('ccGrid');
+  if(grid){
+    var cores = { 'Bradesco Visa':['#38bdf8','#a78bfa'], 'Inter Mastercard':['#f87171','#fb923c'], 'Mercado Pago Visa':['#fb923c','#fbbf24'], 'Nubank Mastercard':['#94a3b8','#64748b'], 'Riachuelo':['#f472b6','#a78bfa'] };
+    var h = '';
+    (DB.faturas||[]).slice(1).forEach(function(r){
+      var nome = cell(r,0);
+      var val = parseNum(cell(r,1));
+      var venc = cell(r,2);
+      var st = cell(r,3);
+      if(!nome) return;
+      var c = cores[nome] || ['#38bdf8','#a78bfa'];
+      h += '<div class="glass cc" style="--cc1:' + c[0] + ';--cc2:' + c[1] + '">' +
+        '<div class="top"><span class="name">' + esc(nome) + '</span><span class="tag ' + (val > 0 ? 't-orange' : 't-grey') + '">' + esc(st) + '</span></div>' +
+        '<div class="fatura">' + fmtBRL(val === null ? 0 : val) + '</div>' +
+        '<div class="venc">Vencimento: ' + esc(venc) + '</div></div>';
+    });
+    grid.innerHTML = h;
+  }
+  var lim = document.getElementById('limTable');
+  if(lim){
+    var t = '<thead><tr><th>Cartão</th><th>Limite Total</th><th>Disponível</th><th>Uso</th></tr></thead><tbody>';
+    (DB.limites||[]).slice(1).forEach(function(r){
+      var nome = cell(r,0);
+      if(!nome) return;
+      var tot = parseNum(cell(r,1));
+      var disp = parseNum(cell(r,2));
+      var uso = (tot && tot > 0 && disp !== null) ? ((tot - disp) / tot) * 100 : 0;
+      t += '<tr><td>' + esc(nome) + '</td><td>' + (tot !== null ? fmtBRL(tot) : '—') + '</td><td>' + (disp !== null ? fmtBRL(disp) : '—') + '</td><td>' + uso.toFixed(1).replace('.', ',') + '%</td></tr>';
+    });
+    t += '</tbody>';
+    lim.innerHTML = t;
+  }
 }
 
 function renderFaturas(){
