@@ -787,33 +787,57 @@ function renderChart(){
 
 function renderCredit(){
   var grid = document.getElementById('ccGrid');
+  var limMap = {};
+  (DB.limites||[]).slice(1).forEach(function(r){
+    var nome = cell(r,0);
+    if(!nome) return;
+    var chave = nome.toLowerCase().split(' ')[0];
+    limMap[chave] = { total: parseNum(cell(r,1)), disp: parseNum(cell(r,2)) };
+  });
   if(grid){
     var cores = { 'Bradesco Visa':['#38bdf8','#a78bfa'], 'Inter Mastercard':['#f87171','#fb923c'], 'Mercado Pago Visa':['#fb923c','#fbbf24'], 'Nubank Mastercard':['#94a3b8','#64748b'], 'Riachuelo':['#f472b6','#a78bfa'] };
     var h = '';
     (DB.faturas||[]).slice(1).forEach(function(r){
       var nome = cell(r,0);
-      var val = parseNum(cell(r,1));
+      if(!nome) return;
+      var fat = parseNum(cell(r,1));
       var venc = cell(r,2);
       var st = cell(r,3);
-      if(!nome) return;
       var c = cores[nome] || ['#38bdf8','#a78bfa'];
+      var key = CARD_KEY[nome] || nome.split(' ')[0].toLowerCase();
+      var L = limMap[nome.toLowerCase().split(' ')[0]] || {};
+      var tot = (typeof L.total === 'number') ? L.total : null;
+      var disp = (typeof L.disp === 'number') ? L.disp : null;
+      var uso = (tot && tot > 0 && disp !== null) ? ((tot - disp) / tot) * 100 : 0;
+      if(uso < 0) uso = 0;
+      if(uso > 100) uso = 100;
+      var corBarra = uso > 80 ? 'var(--red)' : uso > 50 ? 'var(--orange)' : 'var(--green)';
       h += '<div class="glass cc" style="--cc1:' + c[0] + ';--cc2:' + c[1] + '">' +
-        '<div class="top"><span class="name">' + esc(nome) + '</span><span class="tag ' + (val > 0 ? 't-orange' : 't-grey') + '">' + esc(st) + '</span></div>' +
-        '<div class="fatura">' + fmtBRL(val === null ? 0 : val) + '</div>' +
-        '<div class="venc">Vencimento: ' + esc(venc) + '</div></div>';
+        '<div class="top"><span class="name">' + esc(nome) + '</span><span class="tag ' + (fat > 0 ? 't-orange' : 't-grey') + '">' + esc(st) + '</span></div>' +
+        '<div class="fatura">' + (fat !== null ? fmtBRL(fat) : '—') + '</div>' +
+        '<div class="venc">Vencimento: ' + esc(venc || '—') + '</div>' +
+        '<div class="prog"><div class="prog-fill" style="width:' + uso.toFixed(1) + '%;background:' + corBarra + '"></div></div>' +
+        '<div class="lim"><span>Limite: ' + (tot !== null ? fmtBRL(tot) : '—') + '</span><span>Livre: ' + (disp !== null ? fmtBRL(disp) : '—') + '</span></div>' +
+        '<div class="lim"><span>Uso do limite</span><span>' + uso.toFixed(1).replace('.', ',') + '%</span></div>' +
+        '<div style="display:flex;gap:8px;margin-top:12px;position:relative;flex-wrap:wrap">' +
+          '<button class="btn" style="padding:6px 12px;font-size:12px" onclick="pagarCartao(\'' + esc(key) + '\',\'' + esc(nome) + '\')">Pagamento efetuado</button>' +
+          '<button class="btn" style="padding:6px 12px;font-size:12px;color:var(--orange);border-color:rgba(251,146,60,.4)" onclick="desfazerPagamento(\'' + esc(key) + '\',\'' + esc(nome) + '\')">Desfazer</button>' +
+        '</div>' +
+        '</div>';
     });
     grid.innerHTML = h;
   }
   var lim = document.getElementById('limTable');
   if(lim){
-    var t = '<thead><tr><th>Cartão</th><th>Limite Total</th><th>Disponível</th><th>Uso</th></tr></thead><tbody>';
+    var t = '<thead><tr><th>Cartão</th><th>Limite Total</th><th>Disponível</th><th>Usado</th><th>Uso</th></tr></thead><tbody>';
     (DB.limites||[]).slice(1).forEach(function(r){
       var nome = cell(r,0);
       if(!nome) return;
       var tot = parseNum(cell(r,1));
       var disp = parseNum(cell(r,2));
       var uso = (tot && tot > 0 && disp !== null) ? ((tot - disp) / tot) * 100 : 0;
-      t += '<tr><td>' + esc(nome) + '</td><td>' + (tot !== null ? fmtBRL(tot) : '—') + '</td><td>' + (disp !== null ? fmtBRL(disp) : '—') + '</td><td>' + uso.toFixed(1).replace('.', ',') + '%</td></tr>';
+      var usado = (tot !== null && disp !== null) ? (tot - disp) : null;
+      t += '<tr><td>' + esc(nome) + '</td><td>' + (tot !== null ? fmtBRL(tot) : '—') + '</td><td>' + (disp !== null ? fmtBRL(disp) : '—') + '</td><td>' + (usado !== null ? fmtBRL(usado) : '—') + '</td><td>' + uso.toFixed(1).replace('.', ',') + '%</td></tr>';
     });
     t += '</tbody>';
     lim.innerHTML = t;
@@ -1082,57 +1106,62 @@ function abrirModalRepasse(id){
 function fecharModalRepasse(){
   document.getElementById('modalRepasse').classList.remove('active');
 }
-async function salvarEdicaoRepasse(){
-  var st = document.getElementById('editRepStatus');
-  var dados = {
-    acao:'editarReceita',
-    id:document.getElementById('editRepId').value,
-    descricao:document.getElementById('editRepDesc').value,
-    valor:document.getElementById('editRepValor').value,
-    data:document.getElementById('editRepData').value,
-    recorrente:document.getElementById('editRepRec').value,
-    conta:document.getElementById('editRepConta').value
-  };
-  if(st){ st.textContent = 'Salvando…'; st.className = ''; }
-  try {
-    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify(dados) });
-    if(st){ st.textContent = 'Receita atualizada.'; st.className = 'ok'; }
-    setTimeout(function(){ fecharModalRepasse(); loadAll(); }, 2500);
-  } catch(e){
-    if(st){ st.textContent = 'Erro ao salvar.'; st.className = 'err'; }
-  }
-}
-async function excluirRepasse(id){
-  if(!confirm('Excluir esta receita?')) return;
-  try {
-    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ acao:'excluirReceita', id:id }) });
-    setTimeout(function(){ loadAll(); }, 2500);
-  } catch(e){ console.warn(e); }
-}
 async function addRepasse(){
   var st = document.getElementById('repStatus');
   var dados = {
-    acao:'novaReceita',
+    action:'addrepasse',
+    acao:'addrepasse',
     descricao:document.getElementById('repDesc').value,
     valor:document.getElementById('repValor').value,
     data:document.getElementById('repData').value,
     recorrente:document.getElementById('repRec').value,
     conta:document.getElementById('repConta').value
   };
-  if(!dados.descricao || !dados.valor){ if(st){ st.textContent = 'Preencha descrição e valor.'; st.className = 'err'; } return; }
-  if(st){ st.textContent = 'Enviando…'; st.className = ''; }
+  if(!dados.descricao || !dados.valor){ if(st){ st.textContent='Preencha descricao e valor.'; st.className='err'; } return; }
+  if(st){ st.textContent='Enviando...'; st.className=''; }
   try {
     await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify(dados) });
-    if(st){ st.textContent = 'Receita adicionada.'; st.className = 'ok'; }
+    if(st){ st.textContent='Receita adicionada.'; st.className='ok'; }
     setTimeout(function(){ loadAll(); }, 2500);
   } catch(e){
-    if(st){ st.textContent = 'Erro ao adicionar.'; st.className = 'err'; }
+    if(st){ st.textContent='Erro ao adicionar.'; st.className='err'; }
   }
 }
-async function concluirRepasse(id){
+async function salvarEdicaoRepasse(){
+  var st = document.getElementById('editRepStatus');
+  var dados = {
+    action:'editarrepasse',
+    acao:'editarrepasse',
+    id:document.getElementById('editRepId').value,
+    desc:document.getElementById('editRepDesc').value,
+    descricao:document.getElementById('editRepDesc').value,
+    valor:document.getElementById('editRepValor').value,
+    data:document.getElementById('editRepData').value,
+    recorrente:document.getElementById('editRepRec').value,
+    conta:document.getElementById('editRepConta').value
+  };
+  if(st){ st.textContent='Salvando...'; st.className=''; }
   try {
-    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ acao:'concluirReceita', id:id }) });
+    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify(dados) });
+    if(st){ st.textContent='Receita atualizada.'; st.className='ok'; }
+    setTimeout(function(){ fecharModalRepasse(); loadAll(); }, 2500);
+  } catch(e){
+    if(st){ st.textContent='Erro ao salvar.'; st.className='err'; }
+  }
+}
+async function excluirRepasse(id){
+  if(!confirm('Excluir esta receita?')) return;
+  try {
+    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ action:'excluirrepasse', acao:'excluirrepasse', id:id }) });
     setTimeout(function(){ loadAll(); }, 2500);
+  } catch(e){ console.warn(e); }
+}
+async function concluirRepasse(id){
+  var conta = prompt('De qual conta o dinheiro entrou? (Bradesco, Inter, Mercado Pago, Nubank, Midway)', 'Bradesco');
+  if(!conta) return;
+  try {
+    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ action:'concluirrepasse', acao:'concluirrepasse', id:id, conta:conta }) });
+    setTimeout(function(){ loadAll(); }, 3000);
   } catch(e){ console.warn(e); }
 }
 
@@ -1150,70 +1179,85 @@ function toggleConta(){
 async function transferirContas(){
   var st = document.getElementById('transStatus');
   var dados = {
-    acao:'transferencia',
+    action:'transferir',
+    acao:'transferir',
     origem:document.getElementById('transOrigem').value,
     destino:document.getElementById('transDestino').value,
     valor:document.getElementById('transValor').value,
     data:document.getElementById('transData').value
   };
-  if(!dados.valor){ if(st){ st.textContent = 'Informe o valor.'; st.className = 'err'; } return; }
-  if(st){ st.textContent = 'Transferindo…'; st.className = ''; }
+  if(!dados.valor){ if(st){ st.textContent='Informe o valor.'; st.className='err'; } return; }
+  if(st){ st.textContent='Transferindo...'; st.className=''; }
   try {
     await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify(dados) });
-    if(st){ st.textContent = 'Transferência registrada.'; st.className = 'ok'; }
+    if(st){ st.textContent='Transferencia registrada.'; st.className='ok'; }
     setTimeout(function(){ loadAll(); }, 2500);
   } catch(e){
-    if(st){ st.textContent = 'Erro na transferência.'; st.className = 'err'; }
+    if(st){ st.textContent='Erro na transferencia.'; st.className='err'; }
   }
 }
 
 async function cancelarLancamento(id){
   var st = document.getElementById('cancelStatus');
-  if(!confirm('Cancelar este lançamento?')) return;
-  if(st){ st.textContent = 'Cancelando…'; st.className = ''; }
+  if(!confirm('Cancelar este lancamento?')) return;
+  if(st){ st.textContent='Cancelando...'; st.className=''; }
   try {
-    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ acao:'cancelar', id:id }) });
-    if(st){ st.textContent = 'Lançamento cancelado.'; st.className = 'ok'; }
+    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ action:'delete', acao:'delete', id:id }) });
+    if(st){ st.textContent='Lancamento cancelado.'; st.className='ok'; }
     setTimeout(function(){ loadAll(); }, 2500);
   } catch(e){
-    if(st){ st.textContent = 'Erro ao cancelar.'; st.className = 'err'; }
+    if(st){ st.textContent='Erro ao cancelar.'; st.className='err'; }
   }
 }
 
-async function pagarCartao(cartao){
+async function pagarCartao(key, nome){
+  nome = nome || key;
+  if(!confirm('Confirmar pagamento da fatura ' + nome + '? A fatura sera zerada, a proxima sera montada com os gastos fixos e o limite sera liberado.')) return;
   try {
-    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ acao:'pagarCartao', cartao:cartao }) });
-    setTimeout(function(){ loadAll(); }, 3000);
-  } catch(e){ console.warn(e); }
+    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ action:'pagar', acao:'pagar', cartao:key }) });
+    setTimeout(function(){ loadAll(); }, 3500);
+  } catch(e){ console.warn(e); alert('Erro ao registrar pagamento. Tente novamente.'); }
 }
-async function desfazerPagamento(cartao){
+async function desfazerPagamento(key, nome){
+  nome = nome || key;
+  if(!confirm('Desfazer o ultimo pagamento de ' + nome + '? Disponivel por ate 2 dias.')) return;
   try {
-    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ acao:'desfazerPagamento', cartao:cartao }) });
-    setTimeout(function(){ loadAll(); }, 3000);
-  } catch(e){ console.warn(e); }
+    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ action:'desfazer', acao:'desfazer', cartao:key }) });
+    setTimeout(function(){ loadAll(); }, 3500);
+  } catch(e){ console.warn(e); alert('Erro ao desfazer pagamento. Tente novamente.'); }
 }
 async function confirmarRepasse(tipo){
+  var nomes = { beli:'PIX para Beli', reserva:'repasse de reserva' };
+  var valor = REPASSES[tipo];
+  if(!valor){ alert('Tipo de repasse nao reconhecido.'); return; }
+  var label = 'R$ ' + valor.toFixed(2).replace('.', ',');
+  if(!confirm('Confirmar ' + (nomes[tipo] || tipo) + ' no valor de ' + label + '? O valor sera registrado no extrato e deduzido do saldo.')) return;
   try {
-    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ acao:'confirmarRepasse', tipo:tipo }) });
-    setTimeout(function(){ loadAll(); }, 3000);
-  } catch(e){ console.warn(e); }
+    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ action:'repasse', acao:'repasse', tipo:tipo, valor:valor }) });
+    setTimeout(function(){ loadAll(); }, 3500);
+  } catch(e){ console.warn(e); alert('Erro ao confirmar repasse. Tente novamente.'); }
 }
 async function movimentarInvestimento(){
-  var st = document.getElementById('invStatus');
+  var invStatus = document.getElementById('invStatus');
+  var btn = document.getElementById('btnInv');
   var dados = {
-    acao:'movimentarInvestimento',
+    action:'investimento',
+    acao:'investimento',
     conta:document.getElementById('invConta').value,
     tipo:document.getElementById('invTipo').value,
     valor:document.getElementById('invValor').value
   };
-  if(!dados.valor){ if(st){ st.textContent = 'Informe o valor.'; st.className = 'err'; } return; }
-  if(st){ st.textContent = 'Processando…'; st.className = ''; }
+  if(!dados.valor){ if(invStatus){ invStatus.className='err'; invStatus.textContent='Informe o valor.'; } return; }
+  if(invStatus){ invStatus.className=''; invStatus.textContent='Processando...'; }
+  if(btn) btn.disabled = true;
   try {
     await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify(dados) });
-    if(st){ st.textContent = 'Movimentação registrada.'; st.className = 'ok'; }
-    setTimeout(function(){ loadAll(); }, 2500);
+    if(invStatus){ invStatus.className='ok'; invStatus.textContent='Movimentacao registrada.'; }
+    document.getElementById('invValor').value = '';
+    setTimeout(function(){ loadAll(); if(btn) btn.disabled=false; }, 3000);
   } catch(e){
-    if(st){ st.textContent = 'Erro na movimentação.'; st.className = 'err'; }
+    if(invStatus){ invStatus.className='err'; invStatus.textContent='Erro na movimentacao.'; }
+    if(btn) btn.disabled=false;
   }
 }
 
@@ -1248,14 +1292,14 @@ function atualizarPrevisaoAntecipacao(){
 async function anteciparParcelas(){
   var st = document.getElementById('antStatus');
   var cartao = document.getElementById('antCartao').value;
-  if(!confirm('Antecipar e quitar todas as parcelas restantes deste cartão?')) return;
-  if(st){ st.textContent = 'Processando…'; st.className = ''; }
+  if(!confirm('Antecipar e quitar todas as parcelas restantes deste cartao?')) return;
+  if(st){ st.textContent='Processando...'; st.className=''; }
   try {
-    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ acao:'anteciparParcelas', cartao:cartao }) });
-    if(st){ st.textContent = 'Parcelas antecipadas.'; st.className = 'ok'; }
+    await fetch(URL_SCRIPT, { method:'POST', mode:'no-cors', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ action:'antecipar', acao:'antecipar', cartao:cartao }) });
+    if(st){ st.textContent='Parcelas antecipadas.'; st.className='ok'; }
     setTimeout(function(){ loadAll(); }, 3000);
   } catch(e){
-    if(st){ st.textContent = 'Erro na antecipação.'; st.className = 'err'; }
+    if(st){ st.textContent='Erro na antecipacao.'; st.className='err'; }
   }
 }
 
@@ -1280,10 +1324,13 @@ function initApp(){
       e.preventDefault();
       var btn = document.getElementById('btnSalvar');
       var st = document.getElementById('status');
+      var categoria = document.getElementById('categoria').value;
+      if(categoria === 'PIX') categoria = 'conta:' + document.getElementById('conta').value;
       var dados = {
-        acao:'novoLancamento',
+        action:'add',
+        acao:'add',
         data:document.getElementById('data').value,
-        categoria:document.getElementById('categoria').value,
+        categoria:categoria,
         conta:document.getElementById('conta').value,
         valor:document.getElementById('valor').value,
         tipo:document.getElementById('tipo').value,
