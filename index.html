@@ -59,6 +59,12 @@ body::before{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;ba
 .btn-prim{background:linear-gradient(135deg,var(--blue),var(--purple));border:none;font-weight:700}
 .btn-prim:hover{opacity:.92;background:linear-gradient(135deg,var(--blue),var(--purple))}
 .btn-sm{padding:5px 11px;font-size:11.5px;border-radius:9px}
+.olho{padding:6px 10px;display:inline-flex;align-items:center;justify-content:center;line-height:1}
+.olho svg{display:block}
+.olho .ico-esconder{display:none}
+.olho.oculto .ico-ver{display:none}
+.olho.oculto .ico-esconder{display:block}
+.olho.oculto{color:var(--blue);border-color:rgba(56,189,248,.45);background:rgba(56,189,248,.12)}
 select.mini,input.mini{padding:7px 11px;border-radius:10px;border:1px solid var(--border);background:rgba(255,255,255,.05);color:var(--txt);font-family:inherit;font-size:12.5px;font-weight:600;-webkit-appearance:none;appearance:none}
 select.mini:focus,input.mini:focus{outline:none;border-color:rgba(56,189,248,.6)}
 select option{background:#0a0e1a;color:var(--txt)}
@@ -292,6 +298,10 @@ th.num{text-align:right}
         <option value="3meses">Últimos 3 meses</option>
         <option value="tudo">Tudo</option>
       </select>
+      <button class="btn btn-sm olho" id="btnOlho" onclick="toggleValores()" title="Ocultar valores" aria-label="Ocultar valores">
+        <svg class="ico-ver" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+        <svg class="ico-esconder" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a20.3 20.3 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A10.9 10.9 0 0 1 12 4c7 0 11 7 11 7a20.3 20.3 0 0 1-3.16 4.19"></path><path d="M1 1l22 22"></path><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path></svg>
+      </button>
       <button class="btn btn-sm" onclick="carregar()">Atualizar</button>
       <button class="btn btn-sm" onclick="sair()">Sair</button>
       <div class="loadbar" id="loadbar"></div>
@@ -441,8 +451,8 @@ th.num{text-align:right}
             <div class="panel-h"><h3>Repasses mensais</h3></div>
             <p style="font-size:11.5px;color:var(--txt2);line-height:1.7;margin-bottom:14px">Debita a conta Bradesco e registra no extrato. Valores fixos do mês.</p>
             <div style="display:flex;gap:9px;flex-wrap:wrap">
-              <button class="btn btn-sm" onclick="confirmarRepasse('beli',174.79)">PIX Beli · R$ 174,79</button>
-              <button class="btn btn-sm" onclick="confirmarRepasse('reserva',100)">Reserva · R$ 100,00</button>
+              <button class="btn btn-sm" id="btnRepBeli" onclick="confirmarRepasse('beli',174.79)">PIX Beli</button>
+              <button class="btn btn-sm" id="btnRepReserva" onclick="confirmarRepasse('reserva',100)">Reserva</button>
             </div>
             <p id="repasseStatus" class="status"></p>
           </div>
@@ -458,7 +468,7 @@ th.num{text-align:right}
               <option value="nubank">Nubank</option>
             </select>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:10px;flex-wrap:wrap">
-              <span style="font-size:12px;color:var(--txt2)">Total a quitar: <b style="color:var(--txt)" id="antTotal">R$ 0,00</b></span>
+              <span style="font-size:12px;color:var(--txt2)">Total a quitar: <b style="color:var(--txt)" id="antTotal">—</b></span>
               <button class="btn btn-sm" onclick="anteciparParcelas()">Antecipar e quitar</button>
             </div>
             <p style="font-size:11px;color:var(--txt2);margin-top:10px;line-height:1.7">Quita a fatura atual e todas as parcelas futuras do cartão.</p>
@@ -681,6 +691,8 @@ th.num{text-align:right}
    ============================================================ */
 var URL_SCRIPT = 'https://script.google.com/macros/s/AKfycbx08KJfUL7mAudbwWYfEjKwBLDxSn-kuAawPxlf8aYZyHdSVaBahPckelrPsriz-nx8CA/exec';
 var CACHE_KEY = 'co_cache_v2';
+var OCULTO_KEY = 'co_oculto';
+var MASCARA = 'R$ ••••••';
 
 /* ============================================================
    ESTADO
@@ -689,6 +701,8 @@ var DB = {}, RESUMO = {}, TOKEN = '', PERIODO = 'mes', histMesSel = null, VIEW_A
 var chartMes = null, chartHistMensal = null, chartHistCat = null;
 var Tabelas = {};
 var RENDERIZADO = {};
+var OCULTO = false;
+try { OCULTO = localStorage.getItem(OCULTO_KEY) === '1'; } catch(e){ OCULTO = false; }
 
 var CARTOES = [
   { key:'bradesco',     nome:'Bradesco',     aba:'bradesco',  cron:'cronBradesco',  c1:'#38bdf8', c2:'#a78bfa' },
@@ -752,7 +766,27 @@ function numOrNull(v){
   var n=parseFloat(s); if(isNaN(n)) return null;
   return neg?-n:n;
 }
-function brl(n){ return 'R$ ' + Number(n||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}); }
+
+/* Toda saída de dinheiro passa por aqui: é o único ponto que decide se mostra ou esconde */
+function brl(n){
+  if(OCULTO) return MASCARA;
+  return 'R$ ' + Number(n||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
+}
+/* Só para textos de confirmação, onde esconder o valor atrapalha a decisão */
+function brlConfirm(n){
+  return 'R$ ' + Number(n||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
+}
+/* Célula crua vinda da planilha (Cronograma): esconde só o que é valor */
+function mascaraCelula(v){
+  var s = String(v===null||v===undefined?'':v).trim();
+  if(!OCULTO || !s) return s;
+  if(s.indexOf('%') >= 0) return s;
+  if(/^R\$/i.test(s)) return 'R$ ••••';
+  if(/^-?\d{1,3}(\.\d{3})*(,\d+)?$/.test(s)) return '•••';
+  if(/^-?\d+(,\d+)?$/.test(s)) return '•••';
+  return s;
+}
+
 function pct(n){ return Number(n||0).toFixed(1).replace('.',',') + '%'; }
 function esc(s){
   return String(s===null||s===undefined?'':s)
@@ -821,16 +855,38 @@ function vencDoCartao(key){
 }
 
 /* ============================================================
+   OCULTAR / MOSTRAR VALORES
+   ============================================================ */
+function aplicarEstadoOlho(){
+  var b = document.getElementById('btnOlho');
+  if(!b) return;
+  b.classList.toggle('oculto', OCULTO);
+  var txt = OCULTO ? 'Mostrar valores' : 'Ocultar valores';
+  b.setAttribute('title', txt);
+  b.setAttribute('aria-label', txt);
+  b.setAttribute('aria-pressed', OCULTO ? 'true' : 'false');
+}
+
+function toggleValores(){
+  OCULTO = !OCULTO;
+  try{ localStorage.setItem(OCULTO_KEY, OCULTO ? '1' : '0'); }catch(e){}
+  aplicarEstadoOlho();
+  RENDERIZADO = {};
+  renderKpiBand();
+  garantirRender(VIEW_ATUAL);
+}
+
+/* ============================================================
    CACHE LOCAL
    ============================================================ */
 function guardarCache(out){
   try{
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ t:Date.now(), resumo:out.resumo, dados:out.dados, parcial:false }));
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ t:Date.now(), resumo:out.resumo, dados:out.dados }));
   }catch(e){
     try{
       var d = out.dados || {}, leve = {};
       for(var k in d){ if(k === 'backup') continue; leve[k] = d[k]; }
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ t:Date.now(), resumo:out.resumo, dados:leve, parcial:true }));
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ t:Date.now(), resumo:out.resumo, dados:leve }));
     }catch(e2){
       try{ localStorage.removeItem(CACHE_KEY); }catch(e3){}
     }
@@ -893,8 +949,8 @@ function abrirApp(){
   document.getElementById('loginScreen').hidden = true;
   document.getElementById('app').hidden = false;
   document.getElementById('pin').value = '';
+  aplicarEstadoOlho();
 
-  /* Pinta com o último dado conhecido antes de qualquer ida ao servidor */
   var cache = lerCache();
   if(cache){
     DB = cache.dados || {};
@@ -930,6 +986,7 @@ function renderHome(){
 function renderCreditoView(){
   renderCredito();
   renderLimitesTabela();
+  renderRepassesFixos();
   atualizarPrevisao();
 }
 
@@ -1048,7 +1105,7 @@ function renderKpiBand(){
   el.innerHTML =
     '<div class="glass cell"><div class="rot">Saldo em contas</div><div class="num">' + brl(RESUMO.saldo) + '</div><div class="foot">somatório das contas</div></div>' +
     '<div class="glass cell"><div class="rot">Liquidez real</div><div class="num" style="color:var(--blue)">' + brl(RESUMO.liquidez) + '</div><div class="foot">saldo + receitas − faturas − repasses</div></div>' +
-    '<div class="glass cell"><div class="rot">Limite livre</div><div class="num">' + brl(RESUMO.limiteDisponivel) + '</div><div class="foot">de ' + brl(RESUMO.limiteTotal) + ' total</div></div>' +
+    '<div class="glass cell"><div class="rot">Limite livre</div><div class="num">' + brl(RESUMO.limiteDisponivel) + '</div><div class="foot">de ' + (OCULTO ? '•••' : brl(RESUMO.limiteTotal)) + ' total</div></div>' +
     '<div class="glass cell"><div class="rot">Compromissos</div><div class="num" style="color:var(--orange)">' + brl(comp) + '</div><div class="foot">faturas ' + brl(RESUMO.faturas) + ' + repasses ' + brl(RESUMO.repasses) + '</div></div>';
 }
 
@@ -1173,8 +1230,6 @@ function simGasto(){
     novoSaldo = saldo - valor;
     novaLiq = liq - valor;
   } else {
-    /* Compra no cartão: a parcela do ciclo entra na fatura, e a fatura
-       já é descontada da liquidez real. O total consome limite.        */
     novaLiq = liq - parcela;
     novoLim = Math.max(0, limDisp - valor);
   }
@@ -1439,6 +1494,12 @@ function renderLimitesTabela(){
   if(!Tabelas.limites) return;
   setLinhas('limites', (DB.limites||[]).slice(1).filter(function(r){ return cell(r,0) && !/^total/i.test(cell(r,0)); }));
 }
+function renderRepassesFixos(){
+  var b = document.getElementById('btnRepBeli');
+  if(b) b.textContent = 'PIX Beli · ' + brl(174.79);
+  var r = document.getElementById('btnRepReserva');
+  if(r) r.textContent = 'Reserva · ' + brl(100);
+}
 
 /* ============================================================
    FATURAS
@@ -1504,7 +1565,7 @@ function renderCronograma(){
       if(!nome) return;
       var isSub = /^subtotal/i.test(nome);
       h += '<tr' + (isSub?' class="hl"':'') + '>';
-      for(var i=0;i<head.length;i++) h += '<td>' + esc(cell(r,i)) + '</td>';
+      for(var i=0;i<head.length;i++) h += '<td>' + esc(mascaraCelula(cell(r,i))) + '</td>';
       h += '</tr>';
     });
     h += '</tbody></table></div></div>';
@@ -1515,10 +1576,6 @@ function renderCronograma(){
 /* ============================================================
    HISTÓRICO
    ============================================================ */
-
-/* Lê uma linha da aba Backup tolerando os dois layouts já usados:
-   antigo: [Data, Cartão, Valor, Status, JSON]
-   novo:   [Cartão, JSON, Data, Status]                       */
 function lerLinhaBackup(linha){
   if(!linha || !linha.length) return null;
   var cols = linha.map(function(c){ return c===null||c===undefined ? '' : String(c); });
@@ -1599,7 +1656,6 @@ function lerHistorico(){
   return lista;
 }
 
-/* Série de apoio: aba Mensal, usada só quando não há fatura paga registrada */
 function lerProjecao(){
   var out = [];
   (DB.mensal||[]).slice(1).forEach(function(r){
@@ -1904,7 +1960,7 @@ async function desfazerPagamento(key, nome){
 
 async function confirmarRepasse(tipo, valor){
   var rotulo = tipo === 'beli' ? 'PIX para Beli' : 'repasse de reserva';
-  if(!confirm('Confirmar ' + rotulo + ' de ' + brl(valor) + '?')) return;
+  if(!confirm('Confirmar ' + rotulo + ' de ' + brlConfirm(valor) + '?')) return;
   var st = document.getElementById('repasseStatus');
   st.className='status'; st.textContent='Registrando…';
   try{
@@ -2116,6 +2172,8 @@ function montarTabelas(){
   document.getElementById('data').value = hojeISO();
   document.getElementById('transData').value = hojeISO();
   document.getElementById('repData').value = hojeISO();
+  aplicarEstadoOlho();
+  renderRepassesFixos();
 
   var form = document.getElementById('formLancamento');
   if(form) form.addEventListener('submit', salvarLancamento);
