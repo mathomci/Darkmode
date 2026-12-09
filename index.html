@@ -935,10 +935,7 @@ async function carregar(){
     var out = await api('read');
     DB = out.dados || {};
     RESUMO = out.resumo || {};
-    meta.textContent = 'Atualizado ' + new Date().toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
-    if(out.ausentes && out.ausentes.length){
-      meta.textContent += ' · abas ausentes: ' + out.ausentes.join(', ');
-    }
+        meta.textContent = 'Atualizado ' + new Date().toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
     renderTudo();
   }catch(e){
     meta.textContent = 'Erro: ' + e.message;
