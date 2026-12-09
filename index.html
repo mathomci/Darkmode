@@ -118,8 +118,6 @@ label.f{display:block;font-size:9.5px;color:var(--txt2);text-transform:uppercase
 input.fld,select.fld{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(255,255,255,.05);color:var(--txt);font-family:inherit;font-size:13.5px;-webkit-appearance:none;appearance:none}
 input.fld:focus,select.fld:focus{outline:none;border-color:rgba(56,189,248,.6);background:rgba(56,189,248,.06)}
 input[type=date]{color-scheme:dark}
-input[type=range]{width:100%;-webkit-appearance:none;height:5px;border-radius:4px;background:rgba(255,255,255,.14);margin:14px 0 4px}
-input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:linear-gradient(135deg,var(--blue),var(--purple));cursor:pointer;box-shadow:0 0 12px rgba(56,189,248,.6)}
 .sim-out{margin-top:14px;border-top:1px solid var(--border);padding-top:14px}
 .sim-line{display:flex;justify-content:space-between;font-size:12.5px;padding:6px 0;gap:10px}
 .sim-line span:first-child{color:var(--txt2)}
@@ -352,11 +350,10 @@ th.num{text-align:right}
                   </select>
                 </div>
               </div>
-              <label class="f">Valor do gasto</label>
-              <input type="range" id="simRange" min="0" max="5000" step="50" value="500" oninput="simGasto()">
-              <div class="sim-row" style="margin-top:10px">
+              <div class="sim-row">
                 <div>
-                  <input class="fld" type="number" id="simValor" step="0.01" min="0" value="500" oninput="simSyncRange()">
+                  <label class="f">Valor do gasto</label>
+                  <input class="fld" type="number" id="simValor" step="0.01" min="0" value="500" oninput="simGasto()">
                 </div>
                 <div>
                   <label class="f">Parcelas</label>
@@ -935,7 +932,7 @@ async function carregar(){
     var out = await api('read');
     DB = out.dados || {};
     RESUMO = out.resumo || {};
-        meta.textContent = 'Atualizado ' + new Date().toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+    meta.textContent = 'Atualizado ' + new Date().toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
     renderTudo();
   }catch(e){
     meta.textContent = 'Erro: ' + e.message;
@@ -1073,12 +1070,7 @@ function simTab(qual){
   document.getElementById('simGastoBox').hidden = qual !== 'gasto';
   document.getElementById('simAntecipBox').hidden = qual !== 'antecip';
 }
-function simSyncRange(){
-  var v = num(document.getElementById('simValor').value);
-  var r = document.getElementById('simRange');
-  if(r) r.value = Math.min(num(r.max), Math.max(0, v));
-  simGasto();
-}
+
 function simGasto(){
   var out = document.getElementById('simGastoOut');
   if(!out) return;
@@ -1094,30 +1086,39 @@ function simGasto(){
   var limTot = num(RESUMO.limiteTotal);
   var limDisp = num(RESUMO.limiteDisponivel);
 
+  var parcela = valor / parcelas;
   var novoSaldo = saldo, novaLiq = liq, novoLim = limDisp;
+
   if(modo === 'conta'){
     novoSaldo = saldo - valor;
     novaLiq = liq - valor;
   } else {
+    /* Compra no cartão: a parcela do ciclo entra na fatura, e a fatura
+       já é descontada da liquidez real. O total consome limite.        */
+    novaLiq = liq - parcela;
     novoLim = Math.max(0, limDisp - valor);
   }
+
   var novoComp = limTot > 0 ? ((limTot - novoLim) / limTot) * 100 : 0;
-  var parcela = valor / parcelas;
 
   var h = '<div class="sim-line"><span>Saldo em contas</span><span>' + brl(saldo) + ' → <b>' + brl(novoSaldo) + '</b></span></div>';
   h += '<div class="sim-line"><span>Liquidez real</span><span>' + brl(liq) + ' → <b style="color:' + (novaLiq<0?'var(--red)':'var(--blue)') + '">' + brl(novaLiq) + '</b></span></div>';
   h += '<div class="sim-line"><span>Limite livre</span><span>' + brl(limDisp) + ' → <b>' + brl(novoLim) + '</b></span></div>';
   h += '<div class="sim-line"><span>Comprometimento</span><span>' + pct(num(RESUMO.comprometimento)) + ' → <b>' + pct(novoComp) + '</b></span></div>';
-  if(parcelas > 1){
-    h += '<div class="sim-line"><span>Parcela em cada fatura</span><span><b>' + brl(parcela) + '</b> × ' + parcelas + ' meses</span></div>';
+
+  if(modo === 'cartao'){
+    h += '<div class="sim-line"><span>Entra na fatura deste ciclo</span><span><b>' + brl(parcela) + '</b>' +
+      (parcelas > 1 ? ' × ' + parcelas + ' meses' : '') + '</span></div>';
+  } else if(parcelas > 1){
+    h += '<div class="sim-line"><span>Entra na fatura deste ciclo</span><span><b>' + brl(parcela) + '</b> × ' + parcelas + ' meses</span></div>';
   }
 
   if(novaLiq < 0){
     h += '<div class="sim-alert bad">Com esse gasto a liquidez fica negativa em ' + brl(Math.abs(novaLiq)) + '. Você entraria em dívida para fechar o mês.</div>';
+  } else if(modo === 'cartao' && limDisp < valor){
+    h += '<div class="sim-alert warn">O limite livre hoje é ' + brl(limDisp) + ', menor que o total de ' + brl(valor) + '. A compra não caberia no limite do cartão.</div>';
   } else if(novoComp >= 90){
     h += '<div class="sim-alert warn">O comprometimento do limite chega a ' + pct(novoComp) + '. Acima de 90% o cartão deixa de ser margem de segurança.</div>';
-  } else if(modo === 'cartao' && novoLim < valor){
-    h += '<div class="sim-alert warn">O limite livre cobre o gasto, mas fica em ' + brl(novoLim) + '.</div>';
   } else {
     h += '<div class="sim-alert ok">Cabe no orçamento mantendo liquidez positiva e comprometimento em ' + pct(novoComp) + '.</div>';
   }
