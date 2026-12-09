@@ -45,6 +45,10 @@ body::before{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;ba
 .main{flex:1;margin-left:var(--side);min-width:0}
 .topbar{position:sticky;top:0;z-index:900;display:flex;align-items:center;gap:12px;padding:14px 26px;background:rgba(10,14,26,.82);backdrop-filter:blur(16px);border-bottom:1px solid var(--border);flex-wrap:wrap}
 .topbar h2{font-size:16px;font-weight:800;flex:1;min-width:120px}
+.loadbar{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;display:none;pointer-events:none}
+.loadbar.on{display:block}
+.loadbar::after{content:'';display:block;height:100%;width:38%;background:linear-gradient(90deg,transparent,var(--blue),var(--purple),transparent);animation:corre 1.1s linear infinite}
+@keyframes corre{from{transform:translateX(-110%)}to{transform:translateX(360%)}}
 .burger{display:none;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--txt);width:38px;height:38px;border-radius:10px;font-size:16px;cursor:pointer}
 .content{padding:22px 26px 70px;max-width:1240px}
 
@@ -290,6 +294,7 @@ th.num{text-align:right}
       </select>
       <button class="btn btn-sm" onclick="carregar()">Atualizar</button>
       <button class="btn btn-sm" onclick="sair()">Sair</button>
+      <div class="loadbar" id="loadbar"></div>
     </div>
 
     <div class="content">
@@ -675,6 +680,7 @@ th.num{text-align:right}
    CONFIGURAÇÃO
    ============================================================ */
 var URL_SCRIPT = 'https://script.google.com/macros/s/AKfycbx08KJfUL7mAudbwWYfEjKwBLDxSn-kuAawPxlf8aYZyHdSVaBahPckelrPsriz-nx8CA/exec';
+var CACHE_KEY = 'co_cache_v2';
 
 /* ============================================================
    ESTADO
@@ -682,6 +688,7 @@ var URL_SCRIPT = 'https://script.google.com/macros/s/AKfycbx08KJfUL7mAudbwWYfEjK
 var DB = {}, RESUMO = {}, TOKEN = '', PERIODO = 'mes', histMesSel = null, VIEW_ATUAL = 'home';
 var chartMes = null, chartHistMensal = null, chartHistCat = null;
 var Tabelas = {};
+var RENDERIZADO = {};
 
 var CARTOES = [
   { key:'bradesco',     nome:'Bradesco',     aba:'bradesco',  cron:'cronBradesco',  c1:'#38bdf8', c2:'#a78bfa' },
@@ -789,6 +796,10 @@ function diasAte(s){
   d.setHours(0,0,0,0);
   return Math.round((d - h)/86400000);
 }
+function horaCurta(ts){
+  try{ return new Date(ts).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}); }
+  catch(e){ return ''; }
+}
 function cartaoInfo(k){ for(var i=0;i<CARTOES.length;i++) if(CARTOES[i].key===k) return CARTOES[i]; return null; }
 function faturaDoCartao(key){
   var c = cartaoInfo(key); if(!c) return 0;
@@ -807,6 +818,32 @@ function vencDoCartao(key){
     if(!achou && cell(r,0).toLowerCase().indexOf(prim)>=0) achou = cell(r,2);
   });
   return achou;
+}
+
+/* ============================================================
+   CACHE LOCAL
+   ============================================================ */
+function guardarCache(out){
+  try{
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ t:Date.now(), resumo:out.resumo, dados:out.dados, parcial:false }));
+  }catch(e){
+    try{
+      var d = out.dados || {}, leve = {};
+      for(var k in d){ if(k === 'backup') continue; leve[k] = d[k]; }
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ t:Date.now(), resumo:out.resumo, dados:leve, parcial:true }));
+    }catch(e2){
+      try{ localStorage.removeItem(CACHE_KEY); }catch(e3){}
+    }
+  }
+}
+function lerCache(){
+  try{
+    var s = localStorage.getItem(CACHE_KEY);
+    if(!s) return null;
+    var o = JSON.parse(s);
+    if(!o || !o.dados || !o.resumo) return null;
+    return o;
+  }catch(e){ return null; }
 }
 
 /* ============================================================
@@ -851,12 +888,25 @@ async function entrar(){
     btn.disabled = false; btn.textContent = 'Entrar';
   }
 }
+
 function abrirApp(){
   document.getElementById('loginScreen').hidden = true;
   document.getElementById('app').hidden = false;
   document.getElementById('pin').value = '';
+
+  /* Pinta com o último dado conhecido antes de qualquer ida ao servidor */
+  var cache = lerCache();
+  if(cache){
+    DB = cache.dados || {};
+    RESUMO = cache.resumo || {};
+    marcarTudoSujo();
+    renderKpiBand();
+    garantirRender(VIEW_ATUAL);
+    document.getElementById('sideMeta').textContent = 'Dados de ' + horaCurta(cache.t) + ' · atualizando…';
+  }
   carregar();
 }
+
 function sair(){
   TOKEN = '';
   localStorage.removeItem('co_token');
@@ -866,8 +916,45 @@ function sair(){
 }
 
 /* ============================================================
-   NAVEGAÇÃO
+   NAVEGAÇÃO E RENDER SOB DEMANDA
    ============================================================ */
+function renderHome(){
+  renderHero();
+  renderVencimentos();
+  renderComposicao();
+  renderContasTabela();
+  simGasto();
+  simAntecip();
+}
+
+function renderCreditoView(){
+  renderCredito();
+  renderLimitesTabela();
+  atualizarPrevisao();
+}
+
+var RENDER_VIEW = {
+  home: renderHome,
+  historico: renderHistorico,
+  credito: renderCreditoView,
+  faturas: renderFaturas,
+  cronograma: renderCronograma,
+  lancamento: function(){},
+  lancamentos: renderLancamentosTabela,
+  reservas: renderReservas,
+  receitas: renderReceitas,
+  extrato: renderExtratoTabela
+};
+
+function marcarTudoSujo(){ RENDERIZADO = {}; }
+
+function garantirRender(view){
+  if(RENDERIZADO[view]) return;
+  var fn = RENDER_VIEW[view];
+  if(fn) fn();
+  RENDERIZADO[view] = true;
+}
+
 function go(view){
   VIEW_ATUAL = view;
   document.querySelectorAll('.view').forEach(function(v){ v.hidden = true; });
@@ -879,10 +966,9 @@ function go(view){
   document.getElementById('pageTitle').textContent = TITULOS[view] || view;
   fecharMenu();
   window.scrollTo({top:0, behavior:'smooth'});
-
-  if(view === 'historico') renderHistorico();
-  if(view === 'home') renderComposicao();
+  garantirRender(view);
 }
+
 function abrirMenu(){
   document.getElementById('sidebar').classList.add('open');
   document.getElementById('scrim').classList.add('on');
@@ -893,6 +979,8 @@ function fecharMenu(){
 }
 function mudarPeriodo(){
   PERIODO = document.getElementById('periodo').value;
+  RENDERIZADO.lancamentos = false;
+  RENDERIZADO.extrato = false;
   renderLancamentosTabela();
   renderExtratoTabela();
   renderRotulosPeriodo();
@@ -925,38 +1013,29 @@ function dentroPeriodo(dataStr){
 /* ============================================================
    CARGA
    ============================================================ */
+function mostrarCarregando(on){
+  var lb = document.getElementById('loadbar');
+  if(lb) lb.classList.toggle('on', !!on);
+}
+
 async function carregar(){
   var meta = document.getElementById('sideMeta');
-  meta.textContent = 'Carregando…';
+  mostrarCarregando(true);
   try{
     var out = await api('read');
     DB = out.dados || {};
     RESUMO = out.resumo || {};
-    meta.textContent = 'Atualizado ' + new Date().toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
-    renderTudo();
+    guardarCache(out);
+    meta.textContent = 'Atualizado ' + horaCurta(Date.now());
+    marcarTudoSujo();
+    renderKpiBand();
+    garantirRender(VIEW_ATUAL);
+    renderRotulosPeriodo();
   }catch(e){
     meta.textContent = 'Erro: ' + e.message;
+  }finally{
+    mostrarCarregando(false);
   }
-}
-function renderTudo(){
-  renderKpiBand();
-  renderHero();
-  renderVencimentos();
-  simGasto();
-  simAntecip();
-  renderComposicao();
-  renderContasTabela();
-  renderCredito();
-  renderLimitesTabela();
-  renderFaturas();
-  renderCronograma();
-  renderHistorico();
-  renderLancamentosTabela();
-  renderExtratoTabela();
-  renderReservas();
-  renderReceitas();
-  atualizarPrevisao();
-  renderRotulosPeriodo();
 }
 
 /* ============================================================
@@ -1069,6 +1148,7 @@ function simTab(qual){
   document.getElementById('tabAntecip').classList.toggle('on', qual === 'antecip');
   document.getElementById('simGastoBox').hidden = qual !== 'gasto';
   document.getElementById('simAntecipBox').hidden = qual !== 'antecip';
+  if(qual === 'antecip') simAntecip();
 }
 
 function simGasto(){
