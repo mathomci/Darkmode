@@ -692,6 +692,7 @@ th.num{text-align:right}
 var URL_SCRIPT = 'https://script.google.com/macros/s/AKfycbx08KJfUL7mAudbwWYfEjKwBLDxSn-kuAawPxlf8aYZyHdSVaBahPckelrPsriz-nx8CA/exec';
 var CACHE_KEY = 'co_cache_v2';
 var OCULTO_KEY = 'co_oculto';
+var TOKEN_KEY = 'co_token';
 var MASCARA = 'R$ ••••••';
 
 /* ============================================================
@@ -904,6 +905,8 @@ function lerCache(){
 
 /* ============================================================
    API
+   A sessão é decidida só pelo servidor. O navegador guarda o token,
+   mas não decide mais se ele vale.
    ============================================================ */
 async function api(action, payload){
   var corpo = Object.assign({action:action, token:TOKEN}, payload||{});
@@ -935,8 +938,7 @@ async function entrar(){
   try{
     var out = await api('login', {pin:pin});
     TOKEN = out.token;
-    localStorage.setItem('co_token', out.token);
-    localStorage.setItem('co_exp', String(out.expira));
+    try{ localStorage.setItem(TOKEN_KEY, out.token); }catch(e){}
     abrirApp();
   }catch(e){
     msg.className='login-msg err'; msg.textContent = e.message;
@@ -965,8 +967,10 @@ function abrirApp(){
 
 function sair(){
   TOKEN = '';
-  localStorage.removeItem('co_token');
-  localStorage.removeItem('co_exp');
+  try{
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem('co_exp');
+  }catch(e){}
   document.getElementById('app').hidden = true;
   document.getElementById('loginScreen').hidden = false;
 }
@@ -2185,9 +2189,12 @@ function montarTabelas(){
     if(e.key === 'Escape'){ fecharMenu(); fecharModal(); }
   });
 
-  var token = localStorage.getItem('co_token');
-  var exp = parseInt(localStorage.getItem('co_exp') || '0', 10);
-  if(token && exp > Date.now()){
+  /* O navegador não decide mais se a sessão vale. Se houver token,
+     tenta usá-lo. Quem recusa é o servidor, e nesse caso a API
+     derruba para a tela de PIN. */
+  var token = null;
+  try{ token = localStorage.getItem(TOKEN_KEY); }catch(e){ token = null; }
+  if(token){
     TOKEN = token;
     abrirApp();
   }
