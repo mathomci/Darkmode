@@ -490,10 +490,12 @@ th.num{text-align:right}
       <!-- ===== HISTÓRICO ===== -->
       <div id="view-historico" class="view" hidden>
         <div class="kpi-band" id="histKpis" style="grid-template-columns:repeat(4,1fr)"></div>
+        <p class="band-note" id="histJanelaLbl"></p>
         <div class="cols">
           <div class="glass panel">
             <div class="panel-h"><h3>Saídas por mês</h3><span class="hint" id="histSerieLbl"></span></div>
             <div style="height:260px"><canvas id="chartHistMensal"></canvas></div>
+            <div id="histAviso" style="font-size:10.5px;color:var(--orange);margin-top:10px;line-height:1.7"></div>
           </div>
           <div class="glass panel">
             <div class="panel-h"><h3>Composição da fatura</h3><span class="hint" id="histMesLbl"></span></div>
@@ -700,6 +702,7 @@ var CACHE_KEY = 'co_cache_v2';
 var OCULTO_KEY = 'co_oculto';
 var TOKEN_KEY = 'co_token';
 var MASCARA = 'R$ ••••••';
+var HIST_MESES = 3;
 
 /* ============================================================
    ESTADO
@@ -832,6 +835,35 @@ function parseData(s){
   var d=new Date(s);
   return isNaN(d.getTime())?null:d;
 }
+
+/* Parser estrito, usado na leitura do extrato.
+   Regra: nunca inventar data. Se o texto não segue um dos formatos
+   aceitos, devolve null e a linha é reportada na tela. */
+function parseDataExtrato(s){
+  if(s === null || s === undefined) return null;
+  var raw = String(s).trim();
+  if(!raw) return null;
+
+  var m = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if(m) return new Date(+m[3], +m[2]-1, +m[1]);
+
+  m = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2})$/);
+  if(m) return new Date(2000 + (+m[3]), +m[2]-1, +m[1]);
+
+  m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if(m) return new Date(+m[1], +m[2]-1, +m[3]);
+
+  return null;
+}
+
+/* Data só entra no Histórico se cair numa janela plausível.
+   Isso elimina meses fantasma tipo abril de 2001. */
+function dataPlausivel(d){
+  if(!d || isNaN(d.getTime())) return false;
+  var a = d.getFullYear();
+  return a >= 2020 && a <= 2100;
+}
+
 function diasAte(s){
   var d = parseData(s);
   if(!d) return null;
@@ -846,6 +878,20 @@ function horaCurta(ts){
 /* Chave numérica do mês, para ordenar e comparar sem ambiguidade de ano */
 function chaveMes(d){ return d.getFullYear() * 100 + d.getMonth(); }
 function rotuloMes(d){ return MESES_CURTO_H[d.getMonth()] + '/' + String(d.getFullYear()).slice(-2); }
+
+/* Janela do Histórico: mês atual e os dois anteriores.
+   Recalculada a cada render, então vira sozinha na virada do mês. */
+function janelaHistorico(){
+  var h = new Date();
+  var chaves = [];
+  var rotulos = [];
+  for(var i=0;i<HIST_MESES;i++){
+    var d = new Date(h.getFullYear(), h.getMonth() - i, 1);
+    chaves.push(chaveMes(d));
+    rotulos.push(rotuloMes(d));
+  }
+  return { chaves:chaves, rotulos:rotulos.reverse() };
+}
 
 function cartaoInfo(k){ for(var i=0;i<CARTOES.length;i++) if(CARTOES[i].key===k) return CARTOES[i]; return null; }
 function faturaDoCartao(key){
@@ -1591,9 +1637,9 @@ function renderCronograma(){
 
 /* ============================================================
    HISTÓRICO
-   Duas leituras combinadas:
+   Duas leituras combinadas, limitadas à janela de 3 meses:
    - Extrato (Entradas e Saídas): o que efetivamente saiu do bolso, por mês
-   - Backup: o conteúdo das faturas pagas, para a composição por categoria
+   - Backup: o conteúdo das faturas pagas, para composição por categoria
    ============================================================ */
 
 /* Lê uma linha da aba Backup tolerando os dois layouts já usados:
@@ -1639,10 +1685,11 @@ function lerLinhaBackup(linha){
 /* Fluxo de saída por mês, direto do extrato.
    Cartão = pagamento de fatura e antecipação de parcelas.
    Conta  = PIX, débitos, repasses e resgates.
-   Transferência entre contas próprias fica fora do total, porque é dinheiro
-   que só mudou de lugar. Aparece no detalhe, marcada. */
+   Transferência entre contas próprias fica fora do total.
+   Linhas com data ilegível ou implausível são coletadas em ignorados. */
 function lerFluxo(){
   var mapa = {};
+  var ignorados = [];
 
   (DB.extrato||[]).slice(1).forEach(function(r){
     var desc = cell(r,0);
@@ -1654,8 +1701,13 @@ function lerFluxo(){
     var v = numOrNull(cell(r,2));
     if(v === null || v <= 0) return;
 
-    var d = parseData(cell(r,3));
-    if(!d) return;
+    var bruta = cell(r,3);
+    var d = parseDataExtrato(bruta);
+
+    if(!d || !dataPlausivel(d)){
+      ignorados.push({ desc:desc, valor:v, data:bruta || '(vazia)' });
+      return;
+    }
 
     var k = chaveMes(d);
     if(!mapa[k]) mapa[k] = { chave:k, rotulo:rotuloMes(d), cartao:0, conta:0, trans:0, itens:[] };
@@ -1687,7 +1739,7 @@ function lerFluxo(){
   });
 
   lista.sort(function(a,b){ return a.chave - b.chave; });
-  return lista;
+  return { meses:lista, ignorados:ignorados };
 }
 
 /* Conteúdo das faturas pagas, por mês do pagamento */
@@ -1700,10 +1752,10 @@ function lerHistorico(){
     if(String(b.status).indexOf('desfeito') >= 0) return;
 
     var d = parseData(b.data);
-    var k = d ? chaveMes(d) : 0;
-    var rot = d ? rotuloMes(d) : 'Sem data';
+    if(!d || !dataPlausivel(d)) return;
 
-    if(!mapa[k]) mapa[k] = { chave:k, rotulo:rot, total:0, categorias:{}, itens:[], cartoes:{} };
+    var k = chaveMes(d);
+    if(!mapa[k]) mapa[k] = { chave:k, rotulo:rotuloMes(d), total:0, categorias:{}, itens:[], cartoes:{} };
 
     b.fatura.forEach(function(linha){
       if(!linha) return;
@@ -1737,7 +1789,7 @@ function lerProjecao(){
     if(!m || v === null || v === 0) return;
     out.push({ rotulo:m, total:v });
   });
-  return out;
+  return out.slice(-HIST_MESES);
 }
 
 /* Junta os meses das duas fontes, para o seletor não perder mês nenhum */
@@ -1758,10 +1810,19 @@ function mesesUnificados(fluxo, hist){
 }
 
 function renderHistorico(){
-  var fluxo = lerFluxo();
-  var hist = lerHistorico();
+  var janela = janelaHistorico();
+  var leitura = lerFluxo();
+  var ignorados = leitura.ignorados;
+  var histCompleto = lerHistorico();
   var proj = lerProjecao();
+
+  var fluxo = leitura.meses.filter(function(m){ return janela.chaves.indexOf(m.chave) >= 0; });
+  var hist = histCompleto.filter(function(m){ return janela.chaves.indexOf(m.chave) >= 0; });
   var meses = mesesUnificados(fluxo, hist);
+
+  /* ---------- Rótulo da janela ---------- */
+  var lblJanela = document.getElementById('histJanelaLbl');
+  if(lblJanela) lblJanela.textContent = 'Janela fixa: ' + janela.rotulos.join(', ') + '. Vira automaticamente na virada do mês.';
 
   /* ---------- KPIs ---------- */
   var kp = document.getElementById('histKpis');
@@ -1778,30 +1839,28 @@ function renderHistorico(){
       totGeral = r2(totGeral);
 
       kp.innerHTML =
-        '<div class="glass cell"><div class="rot">Saídas no período</div><div class="num">' + brl(totGeral) + '</div><div class="foot">' + fluxo.length + ' mês(es) no extrato</div></div>' +
-        '<div class="glass cell"><div class="rot">Média mensal</div><div class="num" style="color:var(--blue)">' + brl(totGeral / fluxo.length) + '</div><div class="foot">sem transferências internas</div></div>' +
+        '<div class="glass cell"><div class="rot">Saídas em 3 meses</div><div class="num">' + brl(totGeral) + '</div><div class="foot">' + fluxo.length + ' de ' + HIST_MESES + ' mês(es) com movimento</div></div>' +
+        '<div class="glass cell"><div class="rot">Média mensal</div><div class="num" style="color:var(--blue)">' + brl(totGeral / fluxo.length) + '</div><div class="foot">média dos meses com movimento</div></div>' +
         '<div class="glass cell"><div class="rot">Cartão</div><div class="num" style="color:var(--yellow)">' + brl(totCartao) + '</div><div class="foot">faturas pagas e antecipações</div></div>' +
         '<div class="glass cell"><div class="rot">Conta</div><div class="num" style="color:var(--teal)">' + brl(totConta) + '</div><div class="foot">PIX, débitos, repasses e resgates</div></div>';
     } else if(hist.length){
-      var total = 0, maior = hist[0], menor = hist[0];
-      hist.forEach(function(m){
-        total += m.total;
-        if(m.total > maior.total) maior = m;
-        if(m.total < menor.total) menor = m;
-      });
+      var total = 0;
+      hist.forEach(function(m){ total += m.total; });
       kp.innerHTML =
         '<div class="glass cell" style="grid-column:span 4">' +
-        '<div class="rot">Sem saídas no extrato</div>' +
+        '<div class="rot">Sem saídas no extrato nesta janela</div>' +
         '<div style="font-size:12.5px;margin-top:9px;color:var(--txt2);font-weight:500;line-height:1.8;white-space:normal">' +
-        'A aba Entradas e Saídas está vazia ou não foi lida. Existem ' + hist.length + ' mês(es) de fatura paga na aba Backup, somando <b style="color:var(--txt)">' + brl(total) + '</b>. ' +
+        'A aba Entradas e Saídas não tem movimento nos últimos ' + HIST_MESES + ' meses. Existem ' + hist.length + ' mês(es) de fatura paga na aba Backup dentro da janela, somando <b style="color:var(--txt)">' + brl(total) + '</b>. ' +
         'O gráfico abaixo mostra essa série enquanto o extrato não tiver movimento.' +
         '</div></div>';
     } else {
+      var foraJanela = histCompleto.length;
       kp.innerHTML =
         '<div class="glass cell" style="grid-column:span 4">' +
-        '<div class="rot">Histórico vazio</div>' +
+        '<div class="rot">Nada na janela de ' + HIST_MESES + ' meses</div>' +
         '<div style="font-size:12.5px;margin-top:9px;color:var(--txt2);font-weight:500;line-height:1.8;white-space:normal">' +
-        'Nenhuma saída no extrato e nenhuma fatura paga registrada. O Histórico se alimenta do extrato, que guarda tudo que sai da conta, e da aba Backup, que guarda o conteúdo das faturas pagas.' +
+        'Não há saída no extrato nem fatura paga entre ' + janela.rotulos.join(', ') + '. ' +
+        (foraJanela > 0 ? 'Existem ' + foraJanela + ' mês(es) de fatura registrados fora da janela, que não aparecem aqui por causa do limite de ' + HIST_MESES + ' meses.' : 'O Histórico se alimenta do extrato e da aba Backup.') +
         '</div></div>';
     }
   }
@@ -1813,7 +1872,7 @@ function renderHistorico(){
     if(chartHistMensal){ chartHistMensal.destroy(); chartHistMensal = null; }
 
     if(fluxo.length){
-      if(lblSerie) lblSerie.textContent = 'cartão e conta';
+      if(lblSerie) lblSerie.textContent = 'últimos ' + HIST_MESES + ' meses · cartão e conta';
       chartHistMensal = new Chart(cv, {
         type:'bar',
         data:{
@@ -1832,7 +1891,7 @@ function renderHistorico(){
         }
       });
     } else if(hist.length){
-      if(lblSerie) lblSerie.textContent = 'faturas pagas';
+      if(lblSerie) lblSerie.textContent = 'faturas pagas na janela';
       chartHistMensal = new Chart(cv, {
         type:'bar',
         data:{
@@ -1866,11 +1925,25 @@ function renderHistorico(){
     }
   }
 
+  /* ---------- Aviso de linhas ignoradas ---------- */
+  var aviso = document.getElementById('histAviso');
+  if(aviso){
+    if(ignorados.length){
+      var amostra = ignorados.slice(0,4).map(function(i){
+        return esc(i.desc) + ' (' + esc(i.data) + ')';
+      }).join(', ');
+      aviso.innerHTML = 'Atenção: ' + ignorados.length + ' lançamento(s) do extrato ficaram fora do gráfico por data ilegível ou fora da janela esperada: ' +
+        amostra + (ignorados.length > 4 ? ' e outros' : '') + '. Corrija a coluna Data na aba Entradas e Saídas.';
+    } else {
+      aviso.innerHTML = '';
+    }
+  }
+
   /* ---------- Seletor de mês ---------- */
   var tabs = document.getElementById('histTabs');
   if(tabs){
     if(!meses.length){
-      tabs.innerHTML = '<span style="font-size:10.5px;color:var(--txt2);font-weight:600">Sem meses para exibir.</span>';
+      tabs.innerHTML = '<span style="font-size:10.5px;color:var(--txt2);font-weight:600">Sem meses com registro nesta janela.</span>';
     } else {
       if(histMesSel === null || !meses.some(function(m){ return m.chave === histMesSel; })){
         histMesSel = meses[meses.length-1].chave;
@@ -1957,7 +2030,7 @@ function renderHistDetalhe(sel){
   }
 }
 
-/* Saídas do mês selecionado, vindas do extrato */
+/* Saídas do mês selecionado, vindas do extrato, com reconciliação do Backup */
 function renderHistSaidas(sel){
   var el = document.getElementById('histSaidas');
   if(!el) return;
@@ -1973,6 +2046,9 @@ function renderHistSaidas(sel){
   h += '<div class="sim-line"><span>Conta</span><b style="color:var(--teal)">' + brl(f.conta) + '</b></div>';
   if(f.trans > 0){
     h += '<div class="sim-line"><span>Transferências entre contas, fora do total</span><b style="color:var(--txt2)">' + brl(f.trans) + '</b></div>';
+  }
+  if(sel.hist && f.cartao === 0 && sel.hist.total > 0){
+    h += '<div class="sim-line"><span>Fatura paga no Backup, sem saída no extrato</span><b style="color:var(--txt2)">' + brl(sel.hist.total) + '</b></div>';
   }
   h += '<div class="sim-line" style="border-top:1px solid var(--border);margin-top:6px;padding-top:10px"><span><b>Total do mês</b></span><b>' + brl(f.total) + '</b></div>';
 
