@@ -156,6 +156,9 @@ td.num{text-align:right;font-variant-numeric:tabular-nums}
 th.num{text-align:right}
 .neg{color:var(--red)}
 .pos{color:var(--green)}
+tr.clicavel{cursor:pointer;transition:.15s}
+tr.clicavel:hover{background:rgba(56,189,248,.08)}
+tr.clicavel.on{background:rgba(56,189,248,.14)}
 
 /* seções */
 .sec{font-size:14px;font-weight:800;margin:26px 0 12px;display:flex;align-items:center;gap:12px}
@@ -194,6 +197,9 @@ th.num{text-align:right}
 .cat .fl{height:100%;border-radius:5px;min-width:2px}
 .cat .vv{text-align:right;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums}
 .cat .pp{text-align:right;font-size:10.5px;color:var(--txt2)}
+.cat.clicavel{cursor:pointer;border-radius:8px;padding:4px 6px;margin-left:-6px;margin-right:-6px;transition:.15s}
+.cat.clicavel:hover{background:rgba(56,189,248,.08)}
+.cat.clicavel.on{background:rgba(56,189,248,.14);box-shadow:inset 0 0 0 1px rgba(56,189,248,.3)}
 
 /* modal */
 .overlay{position:fixed;inset:0;background:rgba(0,0,0,.76);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;z-index:2000;padding:20px}
@@ -495,7 +501,6 @@ th.num{text-align:right}
           <div class="glass panel">
             <div class="panel-h"><h3>Saídas por mês</h3><span class="hint" id="histSerieLbl"></span></div>
             <div style="height:260px"><canvas id="chartHistMensal"></canvas></div>
-            <div id="histAviso" style="font-size:10.5px;color:var(--orange);margin-top:10px;line-height:1.7"></div>
           </div>
           <div class="glass panel">
             <div class="panel-h"><h3>Composição da fatura</h3><span class="hint" id="histMesLbl"></span></div>
@@ -509,8 +514,14 @@ th.num{text-align:right}
             <div style="height:250px"><canvas id="chartHistCat"></canvas></div>
           </div>
           <div class="glass panel">
-            <div class="panel-h"><h3>Detalhe por categoria</h3></div>
+            <div class="panel-h"><h3>Detalhe por categoria</h3><span class="hint">clique para ver os itens</span></div>
             <div id="histDetalhe"></div>
+          </div>
+        </div>
+        <div class="cols">
+          <div class="glass panel" style="grid-column:1/-1">
+            <div class="panel-h"><h3 id="histItensTitulo">Itens da fatura</h3><span class="hint" id="histItensLbl"></span></div>
+            <div id="histItens"></div>
           </div>
         </div>
         <div class="cols">
@@ -707,7 +718,7 @@ var HIST_MESES = 3;
 /* ============================================================
    ESTADO
    ============================================================ */
-var DB = {}, RESUMO = {}, TOKEN = '', PERIODO = 'mes', histMesSel = null, VIEW_ATUAL = 'home';
+var DB = {}, RESUMO = {}, TOKEN = '', PERIODO = 'mes', histMesSel = null, histCatSel = null, VIEW_ATUAL = 'home';
 var chartMes = null, chartHistMensal = null, chartHistCat = null;
 var Tabelas = {};
 var RENDERIZADO = {};
@@ -838,7 +849,7 @@ function parseData(s){
 
 /* Parser estrito, usado na leitura do extrato.
    Regra: nunca inventar data. Se o texto não segue um dos formatos
-   aceitos, devolve null e a linha é reportada na tela. */
+   aceitos, devolve null e a linha é descartada. */
 function parseDataExtrato(s){
   if(s === null || s === undefined) return null;
   var raw = String(s).trim();
@@ -856,8 +867,7 @@ function parseDataExtrato(s){
   return null;
 }
 
-/* Data só entra no Histórico se cair numa janela plausível.
-   Isso elimina meses fantasma tipo abril de 2001. */
+/* Data só entra no Histórico se cair numa janela plausível */
 function dataPlausivel(d){
   if(!d || isNaN(d.getTime())) return false;
   var a = d.getFullYear();
@@ -1385,7 +1395,7 @@ function lerMesAtual(){
       res.total += v;
       res.categorias[cat] = (res.categorias[cat]||0) + v;
       res.cartoes[c.nome] = (res.cartoes[c.nome]||0) + v;
-      res.itens.push({desc:desc, valor:v, cat:cat, cartao:c.nome});
+      res.itens.push({desc:desc, valor:v, cat:cat, cartao:c.nome, parcela:cell(r,2)});
     });
   });
   return res;
@@ -1639,7 +1649,7 @@ function renderCronograma(){
    HISTÓRICO
    Duas leituras combinadas, limitadas à janela de 3 meses:
    - Extrato (Entradas e Saídas): o que efetivamente saiu do bolso, por mês
-   - Backup: o conteúdo das faturas pagas, para composição por categoria
+   - Backup: o conteúdo das faturas pagas, para composição e drill-down
    ============================================================ */
 
 /* Lê uma linha da aba Backup tolerando os dois layouts já usados:
@@ -1686,10 +1696,9 @@ function lerLinhaBackup(linha){
    Cartão = pagamento de fatura e antecipação de parcelas.
    Conta  = PIX, débitos, repasses e resgates.
    Transferência entre contas próprias fica fora do total.
-   Linhas com data ilegível ou implausível são coletadas em ignorados. */
+   Linhas com data sem ano (dd/mm) ou ilegível são descartadas. */
 function lerFluxo(){
   var mapa = {};
-  var ignorados = [];
 
   (DB.extrato||[]).slice(1).forEach(function(r){
     var desc = cell(r,0);
@@ -1701,13 +1710,8 @@ function lerFluxo(){
     var v = numOrNull(cell(r,2));
     if(v === null || v <= 0) return;
 
-    var bruta = cell(r,3);
-    var d = parseDataExtrato(bruta);
-
-    if(!d || !dataPlausivel(d)){
-      ignorados.push({ desc:desc, valor:v, data:bruta || '(vazia)' });
-      return;
-    }
+    var d = parseDataExtrato(cell(r,3));
+    if(!d || !dataPlausivel(d)) return;
 
     var k = chaveMes(d);
     if(!mapa[k]) mapa[k] = { chave:k, rotulo:rotuloMes(d), cartao:0, conta:0, trans:0, itens:[] };
@@ -1739,10 +1743,11 @@ function lerFluxo(){
   });
 
   lista.sort(function(a,b){ return a.chave - b.chave; });
-  return { meses:lista, ignorados:ignorados };
+  return { meses:lista };
 }
 
-/* Conteúdo das faturas pagas, por mês do pagamento */
+/* Conteúdo das faturas pagas, por mês do pagamento.
+   Guarda descrição, valor e parcela de cada item, para o drill-down. */
 function lerHistorico(){
   var mapa = {};
 
@@ -1765,17 +1770,22 @@ function lerHistorico(){
       var v = numOrNull(linha[1]);
       if(v === null || v <= 0) return;
 
+      var parcela = String(linha[2]===null||linha[2]===undefined ? '' : linha[2]).trim();
       var cat = classificar(desc);
+
       mapa[k].total += v;
       mapa[k].categorias[cat] = (mapa[k].categorias[cat]||0) + v;
-      mapa[k].itens.push({ desc:desc, valor:v, cat:cat });
+      mapa[k].itens.push({ desc:desc, valor:v, cat:cat, parcela:parcela, cartao:b.cartao||'' });
       if(b.cartao) mapa[k].cartoes[b.cartao] = (mapa[k].cartoes[b.cartao]||0) + v;
     });
   });
 
   var lista = [];
   for(var key in mapa) if(mapa.hasOwnProperty(key)) lista.push(mapa[key]);
-  lista.forEach(function(m){ m.total = r2(m.total); });
+  lista.forEach(function(m){
+    m.total = r2(m.total);
+    m.itens.sort(function(a,b){ return b.valor - a.valor; });
+  });
   lista.sort(function(a,b){ return a.chave - b.chave; });
   return lista;
 }
@@ -1812,7 +1822,6 @@ function mesesUnificados(fluxo, hist){
 function renderHistorico(){
   var janela = janelaHistorico();
   var leitura = lerFluxo();
-  var ignorados = leitura.ignorados;
   var histCompleto = lerHistorico();
   var proj = lerProjecao();
 
@@ -1925,20 +1934,6 @@ function renderHistorico(){
     }
   }
 
-  /* ---------- Aviso de linhas ignoradas ---------- */
-  var aviso = document.getElementById('histAviso');
-  if(aviso){
-    if(ignorados.length){
-      var amostra = ignorados.slice(0,4).map(function(i){
-        return esc(i.desc) + ' (' + esc(i.data) + ')';
-      }).join(', ');
-      aviso.innerHTML = 'Atenção: ' + ignorados.length + ' lançamento(s) do extrato ficaram fora do gráfico por data ilegível ou fora da janela esperada: ' +
-        amostra + (ignorados.length > 4 ? ' e outros' : '') + '. Corrija a coluna Data na aba Entradas e Saídas.';
-    } else {
-      aviso.innerHTML = '';
-    }
-  }
-
   /* ---------- Seletor de mês ---------- */
   var tabs = document.getElementById('histTabs');
   if(tabs){
@@ -1947,6 +1942,7 @@ function renderHistorico(){
     } else {
       if(histMesSel === null || !meses.some(function(m){ return m.chave === histMesSel; })){
         histMesSel = meses[meses.length-1].chave;
+        histCatSel = null;
       }
       tabs.innerHTML = meses.map(function(m){
         return '<button class="tab' + (m.chave===histMesSel?' on':'') + '" onclick="selecionarMes(' + m.chave + ')">' + esc(m.rotulo) + '</button>';
@@ -1958,10 +1954,33 @@ function renderHistorico(){
   for(var i=0;i<meses.length;i++) if(meses[i].chave === histMesSel) sel = meses[i];
 
   renderHistDetalhe(sel);
+  renderHistItens(sel);
   renderHistSaidas(sel);
 }
 
-function selecionarMes(chave){ histMesSel = Number(chave); renderHistorico(); }
+function selecionarMes(chave){
+  histMesSel = Number(chave);
+  histCatSel = null;
+  renderHistorico();
+}
+
+function verItensCategoria(cat){
+  histCatSel = (histCatSel === cat) ? null : cat;
+  var sel = null;
+  var leitura = lerFluxo().meses;
+  var janela = janelaHistorico();
+  var hist = lerHistorico().filter(function(m){ return janela.chaves.indexOf(m.chave) >= 0; });
+  var meses = mesesUnificados(leitura.filter(function(m){ return janela.chaves.indexOf(m.chave) >= 0; }), hist);
+  for(var i=0;i<meses.length;i++) if(meses[i].chave === histMesSel) sel = meses[i];
+
+  renderHistDetalhe(sel);
+  renderHistItens(sel);
+}
+
+function limparCategoriaSelecionada(){
+  histCatSel = null;
+  renderHistorico();
+}
 
 /* Composição da fatura do mês selecionado, vinda do Backup */
 function renderHistDetalhe(sel){
@@ -1981,7 +2000,9 @@ function renderHistDetalhe(sel){
       CAT_ORDEM.forEach(function(c){
         var v = mes.categorias[c]||0;
         if(v <= 0) return;
-        h += '<div class="cat"><span class="n">' + esc(c) + '</span>' +
+        var on = histCatSel === c;
+        h += '<div class="cat clicavel' + (on?' on':'') + '" onclick="verItensCategoria(\'' + esc(c) + '\')" title="Ver os itens de ' + esc(c) + '">' +
+          '<span class="n">' + esc(c) + '</span>' +
           '<div class="tr"><div class="fl" style="width:' + (maior>0? v/maior*100:0).toFixed(1) + '%;background:' + CAT_CORES[c] + '"></div></div>' +
           '<span class="vv">' + brl(v) + '</span><span class="pp">' + pct(soma>0? v/soma*100:0) + '</span></div>';
       });
@@ -2021,13 +2042,67 @@ function renderHistDetalhe(sel){
         var v = mes.categorias[c]||0;
         if(v <= 0) return;
         var q = mes.itens.filter(function(i){ return i.cat===c; }).length;
-        h2 += '<tr><td><span class="pill" style="background:' + CAT_CORES[c] + '22;color:' + CAT_CORES[c] + '">' + esc(c) + '</span></td>' +
+        var on = histCatSel === c;
+        h2 += '<tr class="clicavel' + (on?' on':'') + '" onclick="verItensCategoria(\'' + esc(c) + '\')">' +
+          '<td><span class="pill" style="background:' + CAT_CORES[c] + '22;color:' + CAT_CORES[c] + '">' + esc(c) + '</span></td>' +
           '<td class="num">' + brl(v) + '</td><td class="num">' + pct(somaCat>0? v/somaCat*100:0) + '</td><td class="num">' + q + '</td></tr>';
       });
       h2 += '<tr class="hl"><td>TOTAL</td><td class="num">' + brl(somaCat) + '</td><td class="num">100%</td><td class="num">' + mes.itens.length + '</td></tr>';
       det.innerHTML = h2 + '</tbody></table></div>';
     }
   }
+}
+
+/* Drill-down: lista os itens da fatura do mês, filtrados pela categoria clicada */
+function renderHistItens(sel){
+  var el = document.getElementById('histItens');
+  if(!el) return;
+
+  var titulo = document.getElementById('histItensTitulo');
+  var lbl = document.getElementById('histItensLbl');
+  var mes = sel ? sel.hist : null;
+  var rotuloMesSel = sel ? sel.rotulo : '';
+
+  if(!mes){
+    if(titulo) titulo.textContent = 'Itens da fatura' + (rotuloMesSel ? ' de ' + rotuloMesSel : '');
+    if(lbl) lbl.textContent = '';
+    el.innerHTML = '<p class="vazio">Este mês não tem fatura paga registrada no app, então não há itens individuais para detalhar. O detalhe existe apenas para meses cuja fatura foi paga pelo próprio app.</p>';
+    return;
+  }
+
+  var itens = mes.itens.slice();
+  if(histCatSel) itens = itens.filter(function(i){ return i.cat === histCatSel; });
+
+  if(titulo) titulo.textContent = (histCatSel ? histCatSel : 'Todos os itens') + (rotuloMesSel ? ' · ' + rotuloMesSel : '');
+
+  var soma = 0;
+  itens.forEach(function(i){ soma += i.valor; });
+  soma = r2(soma);
+
+  if(lbl) lbl.textContent = itens.length + ' item(ns) · ' + brl(soma);
+
+  if(!itens.length){
+    el.innerHTML = '<p class="vazio">Nenhum item nesta seleção.</p>';
+    return;
+  }
+
+  var h = '<div class="tbl-wrap"><table><thead><tr><th>Descrição na fatura</th><th>Categoria</th><th>Parcela</th><th class="num">Valor</th></tr></thead><tbody>';
+  itens.forEach(function(i){
+    h += '<tr>' +
+      '<td style="white-space:normal">' + esc(i.desc) + '</td>' +
+      '<td><span class="pill" style="background:' + (CAT_CORES[i.cat]||'#64748b') + '22;color:' + (CAT_CORES[i.cat]||'#64748b') + '">' + esc(i.cat) + '</span></td>' +
+      '<td>' + esc(i.parcela || '—') + '</td>' +
+      '<td class="num">' + brl(i.valor) + '</td>' +
+      '</tr>';
+  });
+  h += '<tr class="hl"><td>TOTAL' + (histCatSel ? ' · ' + esc(histCatSel) : '') + '</td><td></td><td></td><td class="num">' + brl(soma) + '</td></tr>';
+  h += '</tbody></table></div>';
+
+  if(histCatSel){
+    h += '<div style="margin-top:12px"><button class="btn btn-sm" onclick="limparCategoriaSelecionada()">Ver todos os itens do mês</button></div>';
+  }
+
+  el.innerHTML = h;
 }
 
 /* Saídas do mês selecionado, vindas do extrato, com reconciliação do Backup */
