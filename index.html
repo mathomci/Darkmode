@@ -492,23 +492,29 @@ th.num{text-align:right}
         <div class="kpi-band" id="histKpis" style="grid-template-columns:repeat(4,1fr)"></div>
         <div class="cols">
           <div class="glass panel">
-            <div class="panel-h"><h3>Evolução mensal</h3><span class="hint" id="histSerieLbl"></span></div>
+            <div class="panel-h"><h3>Saídas por mês</h3><span class="hint" id="histSerieLbl"></span></div>
             <div style="height:260px"><canvas id="chartHistMensal"></canvas></div>
           </div>
           <div class="glass panel">
-            <div class="panel-h"><h3>Categoria do mês</h3><span class="hint" id="histMesLbl"></span></div>
+            <div class="panel-h"><h3>Composição da fatura</h3><span class="hint" id="histMesLbl"></span></div>
             <div class="tabs" id="histTabs"></div>
             <div id="histBars"></div>
           </div>
         </div>
         <div class="cols">
           <div class="glass panel">
-            <div class="panel-h"><h3>Distribuição</h3></div>
+            <div class="panel-h"><h3>Distribuição da fatura</h3></div>
             <div style="height:250px"><canvas id="chartHistCat"></canvas></div>
           </div>
           <div class="glass panel">
             <div class="panel-h"><h3>Detalhe por categoria</h3></div>
             <div id="histDetalhe"></div>
+          </div>
+        </div>
+        <div class="cols">
+          <div class="glass panel" style="grid-column:1/-1">
+            <div class="panel-h"><h3>Saídas do mês selecionado</h3><span class="hint">do extrato</span></div>
+            <div id="histSaidas"></div>
           </div>
         </div>
       </div>
@@ -737,6 +743,7 @@ var CAT_REGRAS = [
 ];
 
 var MESES_FULL = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+var MESES_CURTO_H = ['Jan','Fev','Mar','Abr','Maio','Jun','Jul','Ago','Set','Out','Nov','Dez'];
 var TITULOS = {
   home:'Cockpit', historico:'Histórico', credito:'Gestão de crédito', faturas:'Faturas',
   cronograma:'Cronograma', lancamento:'Novo lançamento', lancamentos:'Lançamentos',
@@ -767,6 +774,7 @@ function numOrNull(v){
   var n=parseFloat(s); if(isNaN(n)) return null;
   return neg?-n:n;
 }
+function r2(n){ return Math.round((Number(n||0) + Number.EPSILON) * 100) / 100; }
 
 /* Toda saída de dinheiro passa por aqui: é o único ponto que decide se mostra ou esconde */
 function brl(n){
@@ -835,6 +843,10 @@ function horaCurta(ts){
   try{ return new Date(ts).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}); }
   catch(e){ return ''; }
 }
+/* Chave numérica do mês, para ordenar e comparar sem ambiguidade de ano */
+function chaveMes(d){ return d.getFullYear() * 100 + d.getMonth(); }
+function rotuloMes(d){ return MESES_CURTO_H[d.getMonth()] + '/' + String(d.getFullYear()).slice(-2); }
+
 function cartaoInfo(k){ for(var i=0;i<CARTOES.length;i++) if(CARTOES[i].key===k) return CARTOES[i]; return null; }
 function faturaDoCartao(key){
   var c = cartaoInfo(key); if(!c) return 0;
@@ -1579,7 +1591,14 @@ function renderCronograma(){
 
 /* ============================================================
    HISTÓRICO
+   Duas leituras combinadas:
+   - Extrato (Entradas e Saídas): o que efetivamente saiu do bolso, por mês
+   - Backup: o conteúdo das faturas pagas, para a composição por categoria
    ============================================================ */
+
+/* Lê uma linha da aba Backup tolerando os dois layouts já usados:
+   antigo: [Data, Cartão, Valor, Status, JSON]
+   novo:   [Cartão, JSON, Data, Status]                       */
 function lerLinhaBackup(linha){
   if(!linha || !linha.length) return null;
   var cols = linha.map(function(c){ return c===null||c===undefined ? '' : String(c); });
@@ -1617,22 +1636,74 @@ function lerLinhaBackup(linha){
   return { cartao:cartao, data:data, status:status, fatura:fatura };
 }
 
-function mesDeData(s){
-  var d = parseData(s);
-  if(!d) return null;
-  return MESES_FULL[d.getMonth()];
+/* Fluxo de saída por mês, direto do extrato.
+   Cartão = pagamento de fatura e antecipação de parcelas.
+   Conta  = PIX, débitos, repasses e resgates.
+   Transferência entre contas próprias fica fora do total, porque é dinheiro
+   que só mudou de lugar. Aparece no detalhe, marcada. */
+function lerFluxo(){
+  var mapa = {};
+
+  (DB.extrato||[]).slice(1).forEach(function(r){
+    var desc = cell(r,0);
+    if(!desc) return;
+
+    var tipo = cell(r,1).toLowerCase();
+    if(tipo.indexOf('saída') < 0 && tipo.indexOf('saida') < 0) return;
+
+    var v = numOrNull(cell(r,2));
+    if(v === null || v <= 0) return;
+
+    var d = parseData(cell(r,3));
+    if(!d) return;
+
+    var k = chaveMes(d);
+    if(!mapa[k]) mapa[k] = { chave:k, rotulo:rotuloMes(d), cartao:0, conta:0, trans:0, itens:[] };
+
+    var low = desc.toLowerCase();
+    var grupo = 'conta';
+    if(low.indexOf('pagamento fatura') === 0 || low.indexOf('antecipação de parcelas') === 0 || low.indexOf('antecipacao de parcelas') === 0){
+      grupo = 'cartao';
+    } else if(low.indexOf('transferência') === 0 || low.indexOf('transferencia') === 0){
+      grupo = 'trans';
+    }
+
+    if(grupo === 'cartao') mapa[k].cartao += v;
+    else if(grupo === 'trans') mapa[k].trans += v;
+    else mapa[k].conta += v;
+
+    mapa[k].itens.push({ desc:desc, valor:v, grupo:grupo });
+  });
+
+  var lista = [];
+  for(var key in mapa) if(mapa.hasOwnProperty(key)) lista.push(mapa[key]);
+
+  lista.forEach(function(m){
+    m.cartao = r2(m.cartao);
+    m.conta = r2(m.conta);
+    m.trans = r2(m.trans);
+    m.total = r2(m.cartao + m.conta);
+    m.itens.sort(function(a,b){ return b.valor - a.valor; });
+  });
+
+  lista.sort(function(a,b){ return a.chave - b.chave; });
+  return lista;
 }
 
+/* Conteúdo das faturas pagas, por mês do pagamento */
 function lerHistorico(){
-  var meses = {};
+  var mapa = {};
 
   (DB.backup||[]).slice(1).forEach(function(r){
     var b = lerLinhaBackup(r);
     if(!b) return;
     if(String(b.status).indexOf('desfeito') >= 0) return;
 
-    var mes = mesDeData(b.data) || 'Indefinido';
-    if(!meses[mes]) meses[mes] = { label:mes, total:0, categorias:{}, itens:[], cartoes:{} };
+    var d = parseData(b.data);
+    var k = d ? chaveMes(d) : 0;
+    var rot = d ? rotuloMes(d) : 'Sem data';
+
+    if(!mapa[k]) mapa[k] = { chave:k, rotulo:rot, total:0, categorias:{}, itens:[], cartoes:{} };
 
     b.fatura.forEach(function(linha){
       if(!linha) return;
@@ -1643,111 +1714,185 @@ function lerHistorico(){
       if(v === null || v <= 0) return;
 
       var cat = classificar(desc);
-      meses[mes].total += v;
-      meses[mes].categorias[cat] = (meses[mes].categorias[cat]||0) + v;
-      meses[mes].itens.push({ desc:desc, valor:v, cat:cat });
-      if(b.cartao) meses[mes].cartoes[b.cartao] = (meses[mes].cartoes[b.cartao]||0) + v;
+      mapa[k].total += v;
+      mapa[k].categorias[cat] = (mapa[k].categorias[cat]||0) + v;
+      mapa[k].itens.push({ desc:desc, valor:v, cat:cat });
+      if(b.cartao) mapa[k].cartoes[b.cartao] = (mapa[k].cartoes[b.cartao]||0) + v;
     });
   });
 
   var lista = [];
-  for(var k in meses) if(meses.hasOwnProperty(k)) lista.push(meses[k]);
-  lista.sort(function(a,b){
-    var ia = MESES_FULL.indexOf(a.label); if(ia<0) ia=99;
-    var ib = MESES_FULL.indexOf(b.label); if(ib<0) ib=99;
-    return ia-ib;
-  });
+  for(var key in mapa) if(mapa.hasOwnProperty(key)) lista.push(mapa[key]);
+  lista.forEach(function(m){ m.total = r2(m.total); });
+  lista.sort(function(a,b){ return a.chave - b.chave; });
   return lista;
 }
 
+/* Série de apoio: aba Mensal, usada só quando não há nada no extrato nem no backup */
 function lerProjecao(){
   var out = [];
   (DB.mensal||[]).slice(1).forEach(function(r){
     var m = cell(r,0);
     var v = numOrNull(cell(r,1));
     if(!m || v === null || v === 0) return;
-    out.push({ label:m, total:v });
+    out.push({ rotulo:m, total:v });
   });
   return out;
 }
 
+/* Junta os meses das duas fontes, para o seletor não perder mês nenhum */
+function mesesUnificados(fluxo, hist){
+  var mapa = {};
+  fluxo.forEach(function(f){
+    mapa[f.chave] = { chave:f.chave, rotulo:f.rotulo, fluxo:f, hist:null };
+  });
+  hist.forEach(function(h){
+    if(!mapa[h.chave]) mapa[h.chave] = { chave:h.chave, rotulo:h.rotulo, fluxo:null, hist:null };
+    mapa[h.chave].hist = h;
+    if(!mapa[h.chave].rotulo) mapa[h.chave].rotulo = h.rotulo;
+  });
+  var lista = [];
+  for(var k in mapa) if(mapa.hasOwnProperty(k)) lista.push(mapa[k]);
+  lista.sort(function(a,b){ return a.chave - b.chave; });
+  return lista;
+}
+
 function renderHistorico(){
+  var fluxo = lerFluxo();
   var hist = lerHistorico();
   var proj = lerProjecao();
+  var meses = mesesUnificados(fluxo, hist);
 
+  /* ---------- KPIs ---------- */
   var kp = document.getElementById('histKpis');
   if(kp){
-    if(hist.length){
-      var total=0, maior=hist[0], menor=hist[0];
-      hist.forEach(function(m){ total += m.total; if(m.total>maior.total) maior=m; if(m.total<menor.total) menor=m; });
+    if(fluxo.length){
+      var totCartao = 0, totConta = 0, totGeral = 0;
+      fluxo.forEach(function(m){
+        totCartao += m.cartao;
+        totConta += m.conta;
+        totGeral += m.total;
+      });
+      totCartao = r2(totCartao);
+      totConta = r2(totConta);
+      totGeral = r2(totGeral);
+
       kp.innerHTML =
-        '<div class="glass cell"><div class="rot">Acumulado</div><div class="num">' + brl(total) + '</div><div class="foot">' + hist.length + ' mês(es)</div></div>' +
-        '<div class="glass cell"><div class="rot">Média mensal</div><div class="num" style="color:var(--blue)">' + brl(total/hist.length) + '</div><div class="foot">meses fechados</div></div>' +
-        '<div class="glass cell"><div class="rot">Maior mês</div><div class="num" style="color:var(--red)">' + brl(maior.total) + '</div><div class="foot">' + esc(maior.label) + '</div></div>' +
-        '<div class="glass cell"><div class="rot">Menor mês</div><div class="num" style="color:var(--green)">' + brl(menor.total) + '</div><div class="foot">' + esc(menor.label) + '</div></div>';
+        '<div class="glass cell"><div class="rot">Saídas no período</div><div class="num">' + brl(totGeral) + '</div><div class="foot">' + fluxo.length + ' mês(es) no extrato</div></div>' +
+        '<div class="glass cell"><div class="rot">Média mensal</div><div class="num" style="color:var(--blue)">' + brl(totGeral / fluxo.length) + '</div><div class="foot">sem transferências internas</div></div>' +
+        '<div class="glass cell"><div class="rot">Cartão</div><div class="num" style="color:var(--yellow)">' + brl(totCartao) + '</div><div class="foot">faturas pagas e antecipações</div></div>' +
+        '<div class="glass cell"><div class="rot">Conta</div><div class="num" style="color:var(--teal)">' + brl(totConta) + '</div><div class="foot">PIX, débitos, repasses e resgates</div></div>';
+    } else if(hist.length){
+      var total = 0, maior = hist[0], menor = hist[0];
+      hist.forEach(function(m){
+        total += m.total;
+        if(m.total > maior.total) maior = m;
+        if(m.total < menor.total) menor = m;
+      });
+      kp.innerHTML =
+        '<div class="glass cell" style="grid-column:span 4">' +
+        '<div class="rot">Sem saídas no extrato</div>' +
+        '<div style="font-size:12.5px;margin-top:9px;color:var(--txt2);font-weight:500;line-height:1.8;white-space:normal">' +
+        'A aba Entradas e Saídas está vazia ou não foi lida. Existem ' + hist.length + ' mês(es) de fatura paga na aba Backup, somando <b style="color:var(--txt)">' + brl(total) + '</b>. ' +
+        'O gráfico abaixo mostra essa série enquanto o extrato não tiver movimento.' +
+        '</div></div>';
     } else {
-      var linhasBackup = Math.max(0, (DB.backup||[]).length - 1);
       kp.innerHTML =
         '<div class="glass cell" style="grid-column:span 4">' +
         '<div class="rot">Histórico vazio</div>' +
         '<div style="font-size:12.5px;margin-top:9px;color:var(--txt2);font-weight:500;line-height:1.8;white-space:normal">' +
-        'O Histórico é montado a partir das faturas já pagas pelo app. ' +
-        'Linhas na aba Backup: <b style="color:var(--txt)">' + linhasBackup + '</b>. ' +
-        (linhasBackup === 0
-          ? 'Nenhum pagamento de fatura foi registrado ainda, então não existe mês fechado para exibir.'
-          : 'As linhas existem, mas nenhuma tem um registro de fatura reconhecível.') +
+        'Nenhuma saída no extrato e nenhuma fatura paga registrada. O Histórico se alimenta do extrato, que guarda tudo que sai da conta, e da aba Backup, que guarda o conteúdo das faturas pagas.' +
         '</div></div>';
     }
   }
 
+  /* ---------- Gráfico de evolução ---------- */
   var lblSerie = document.getElementById('histSerieLbl');
   var cv = document.getElementById('chartHistMensal');
   if(cv && typeof Chart !== 'undefined' && cv.offsetParent !== null){
     if(chartHistMensal){ chartHistMensal.destroy(); chartHistMensal = null; }
-    var serie = hist.length ? hist : proj;
-    var ehProjecao = !hist.length && proj.length > 0;
-    if(lblSerie) lblSerie.textContent = hist.length ? 'faturas pagas' : (ehProjecao ? 'projeção · aba Mensal' : '');
-    if(serie.length){
+
+    if(fluxo.length){
+      if(lblSerie) lblSerie.textContent = 'cartão e conta';
       chartHistMensal = new Chart(cv, {
         type:'bar',
         data:{
-          labels: serie.map(function(m){ return m.label; }),
-          datasets:[{
-            label: ehProjecao ? 'Projeção' : 'Fatura paga',
-            data: serie.map(function(m){ return m.total; }),
-            backgroundColor: ehProjecao ? 'rgba(148,163,184,.55)' : 'rgba(251,191,36,.68)',
-            borderRadius:7
-          }]
+          labels: fluxo.map(function(m){ return m.rotulo; }),
+          datasets:[
+            { label:'Cartão', data: fluxo.map(function(m){ return m.cartao; }), backgroundColor:'rgba(251,191,36,.72)', borderRadius:6 },
+            { label:'Conta',  data: fluxo.map(function(m){ return m.conta; }),  backgroundColor:'rgba(56,189,248,.68)', borderRadius:6 }
+          ]
         },
-        options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}},
-          scales:{ x:{ticks:{color:'#94a3b8', font:{size:10}}, grid:{display:false}},
-                   y:{ticks:{color:'#94a3b8', font:{size:10}}, grid:{color:'rgba(255,255,255,.06)'}}}}
+        options:{ responsive:true, maintainAspectRatio:false,
+          plugins:{ legend:{ display:true, labels:{ color:'#94a3b8', font:{size:10}, boxWidth:10, padding:10 } } },
+          scales:{
+            x:{ ticks:{ color:'#94a3b8', font:{size:10} }, grid:{ display:false } },
+            y:{ ticks:{ color:'#94a3b8', font:{size:10} }, grid:{ color:'rgba(255,255,255,.06)' } }
+          }
+        }
       });
+    } else if(hist.length){
+      if(lblSerie) lblSerie.textContent = 'faturas pagas';
+      chartHistMensal = new Chart(cv, {
+        type:'bar',
+        data:{
+          labels: hist.map(function(m){ return m.rotulo; }),
+          datasets:[{ label:'Fatura paga', data: hist.map(function(m){ return m.total; }), backgroundColor:'rgba(251,191,36,.68)', borderRadius:7 }]
+        },
+        options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{display:false} },
+          scales:{
+            x:{ ticks:{ color:'#94a3b8', font:{size:10} }, grid:{ display:false } },
+            y:{ ticks:{ color:'#94a3b8', font:{size:10} }, grid:{ color:'rgba(255,255,255,.06)' } }
+          }
+        }
+      });
+    } else if(proj.length){
+      if(lblSerie) lblSerie.textContent = 'projeção · aba Mensal';
+      chartHistMensal = new Chart(cv, {
+        type:'bar',
+        data:{
+          labels: proj.map(function(m){ return m.rotulo; }),
+          datasets:[{ label:'Projeção', data: proj.map(function(m){ return m.total; }), backgroundColor:'rgba(148,163,184,.55)', borderRadius:7 }]
+        },
+        options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{display:false} },
+          scales:{
+            x:{ ticks:{ color:'#94a3b8', font:{size:10} }, grid:{ display:false } },
+            y:{ ticks:{ color:'#94a3b8', font:{size:10} }, grid:{ color:'rgba(255,255,255,.06)' } }
+          }
+        }
+      });
+    } else {
+      if(lblSerie) lblSerie.textContent = '';
     }
   }
 
+  /* ---------- Seletor de mês ---------- */
   var tabs = document.getElementById('histTabs');
   if(tabs){
-    if(!hist.length){
-      tabs.innerHTML = '<span style="font-size:10.5px;color:var(--txt2);font-weight:600">' +
-        (proj.length ? 'Sem meses fechados. O gráfico ao lado mostra a projeção da aba Mensal.' : 'Sem meses fechados para exibir.') +
-        '</span>';
+    if(!meses.length){
+      tabs.innerHTML = '<span style="font-size:10.5px;color:var(--txt2);font-weight:600">Sem meses para exibir.</span>';
     } else {
-      if(!histMesSel || !hist.some(function(m){ return m.label===histMesSel; })) histMesSel = hist[hist.length-1].label;
-      tabs.innerHTML = hist.map(function(m){
-        return '<button class="tab' + (m.label===histMesSel?' on':'') + '" onclick="selecionarMes(\'' + esc(m.label) + '\')">' + esc(m.label) + '</button>';
+      if(histMesSel === null || !meses.some(function(m){ return m.chave === histMesSel; })){
+        histMesSel = meses[meses.length-1].chave;
+      }
+      tabs.innerHTML = meses.map(function(m){
+        return '<button class="tab' + (m.chave===histMesSel?' on':'') + '" onclick="selecionarMes(' + m.chave + ')">' + esc(m.rotulo) + '</button>';
       }).join('');
     }
   }
 
-  renderHistDetalhe(hist);
+  var sel = null;
+  for(var i=0;i<meses.length;i++) if(meses[i].chave === histMesSel) sel = meses[i];
+
+  renderHistDetalhe(sel);
+  renderHistSaidas(sel);
 }
 
-function selecionarMes(label){ histMesSel = label; renderHistorico(); }
+function selecionarMes(chave){ histMesSel = Number(chave); renderHistorico(); }
 
-function renderHistDetalhe(hist){
-  var mes = null;
-  for(var i=0;i<hist.length;i++) if(hist[i].label === histMesSel) mes = hist[i];
+/* Composição da fatura do mês selecionado, vinda do Backup */
+function renderHistDetalhe(sel){
+  var mes = sel ? sel.hist : null;
 
   var lbl = document.getElementById('histMesLbl');
   if(lbl) lbl.textContent = mes ? 'total ' + brl(mes.total) : '';
@@ -1755,17 +1900,17 @@ function renderHistDetalhe(hist){
   var bars = document.getElementById('histBars');
   if(bars){
     if(!mes){
-      bars.innerHTML = '<p class="vazio">Sem mês selecionado.</p>';
+      bars.innerHTML = '<p class="vazio">Sem fatura paga registrada neste mês.</p>';
     } else {
-      var soma=0, maior=0;
-      CAT_ORDEM.forEach(function(c){ var v=mes.categorias[c]||0; soma+=v; if(v>maior) maior=v; });
-      var h='';
+      var soma = 0, maior = 0;
+      CAT_ORDEM.forEach(function(c){ var v = mes.categorias[c]||0; soma += v; if(v>maior) maior = v; });
+      var h = '';
       CAT_ORDEM.forEach(function(c){
         var v = mes.categorias[c]||0;
-        if(v<=0) return;
+        if(v <= 0) return;
         h += '<div class="cat"><span class="n">' + esc(c) + '</span>' +
-          '<div class="tr"><div class="fl" style="width:' + (maior>0?v/maior*100:0).toFixed(1) + '%;background:' + CAT_CORES[c] + '"></div></div>' +
-          '<span class="vv">' + brl(v) + '</span><span class="pp">' + pct(soma>0?v/soma*100:0) + '</span></div>';
+          '<div class="tr"><div class="fl" style="width:' + (maior>0? v/maior*100:0).toFixed(1) + '%;background:' + CAT_CORES[c] + '"></div></div>' +
+          '<span class="vv">' + brl(v) + '</span><span class="pp">' + pct(soma>0? v/soma*100:0) + '</span></div>';
       });
       bars.innerHTML = h || '<p class="vazio">Sem categorias neste mês.</p>';
     }
@@ -1775,7 +1920,7 @@ function renderHistDetalhe(hist){
   if(cv && typeof Chart !== 'undefined' && cv.offsetParent !== null){
     if(chartHistCat){ chartHistCat.destroy(); chartHistCat = null; }
     if(mes){
-      var labels=[], valores=[], cores=[];
+      var labels = [], valores = [], cores = [];
       CAT_ORDEM.forEach(function(c){
         var v = mes.categorias[c]||0;
         if(v>0){ labels.push(c); valores.push(v); cores.push(CAT_CORES[c]); }
@@ -1794,22 +1939,47 @@ function renderHistDetalhe(hist){
   var det = document.getElementById('histDetalhe');
   if(det){
     if(!mes){
-      det.innerHTML = '<p class="vazio">Sem dados.</p>';
+      det.innerHTML = '<p class="vazio">Sem fatura paga registrada neste mês.</p>';
     } else {
       var h2 = '<div class="tbl-wrap"><table><thead><tr><th>Categoria</th><th class="num">Valor</th><th class="num">%</th><th class="num">Itens</th></tr></thead><tbody>';
       var somaCat = 0;
       CAT_ORDEM.forEach(function(c){ somaCat += (mes.categorias[c]||0); });
       CAT_ORDEM.forEach(function(c){
         var v = mes.categorias[c]||0;
-        if(v<=0) return;
+        if(v <= 0) return;
         var q = mes.itens.filter(function(i){ return i.cat===c; }).length;
         h2 += '<tr><td><span class="pill" style="background:' + CAT_CORES[c] + '22;color:' + CAT_CORES[c] + '">' + esc(c) + '</span></td>' +
-          '<td class="num">' + brl(v) + '</td><td class="num">' + pct(somaCat>0?v/somaCat*100:0) + '</td><td class="num">' + q + '</td></tr>';
+          '<td class="num">' + brl(v) + '</td><td class="num">' + pct(somaCat>0? v/somaCat*100:0) + '</td><td class="num">' + q + '</td></tr>';
       });
       h2 += '<tr class="hl"><td>TOTAL</td><td class="num">' + brl(somaCat) + '</td><td class="num">100%</td><td class="num">' + mes.itens.length + '</td></tr>';
       det.innerHTML = h2 + '</tbody></table></div>';
     }
   }
+}
+
+/* Saídas do mês selecionado, vindas do extrato */
+function renderHistSaidas(sel){
+  var el = document.getElementById('histSaidas');
+  if(!el) return;
+
+  if(!sel || !sel.fluxo){
+    el.innerHTML = '<p class="vazio">Nenhuma saída no extrato para este mês.</p>';
+    return;
+  }
+
+  var f = sel.fluxo;
+
+  var h = '<div class="sim-line"><span>Cartão</span><b style="color:var(--yellow)">' + brl(f.cartao) + '</b></div>';
+  h += '<div class="sim-line"><span>Conta</span><b style="color:var(--teal)">' + brl(f.conta) + '</b></div>';
+  if(f.trans > 0){
+    h += '<div class="sim-line"><span>Transferências entre contas, fora do total</span><b style="color:var(--txt2)">' + brl(f.trans) + '</b></div>';
+  }
+  h += '<div class="sim-line" style="border-top:1px solid var(--border);margin-top:6px;padding-top:10px"><span><b>Total do mês</b></span><b>' + brl(f.total) + '</b></div>';
+
+  h += '<p style="font-size:10.5px;color:var(--txt2);margin-top:12px;line-height:1.7">' +
+    f.itens.length + ' lançamento(s) no extrato deste mês. A lista completa fica na aba Extrato.</p>';
+
+  el.innerHTML = h;
 }
 
 /* ============================================================
