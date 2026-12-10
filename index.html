@@ -68,8 +68,14 @@ body::before{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;ba
 select.mini,input.mini{padding:7px 11px;border-radius:10px;border:1px solid var(--border);background:rgba(255,255,255,.05);color:var(--txt);font-family:inherit;font-size:12.5px;font-weight:600;-webkit-appearance:none;appearance:none}
 select.mini:focus,input.mini:focus{outline:none;border-color:rgba(56,189,248,.6)}
 select option{background:#0a0e1a;color:var(--txt)}
-select.catsel{padding:4px 8px;font-size:11px;border-radius:7px;min-width:132px;font-weight:600}
-select.catsel.manual{border-color:rgba(56,189,248,.5);background:rgba(56,189,248,.1);color:var(--blue)}
+
+/* seletor de categoria com cor da categoria */
+.catwrap{display:inline-flex;align-items:center;gap:7px;vertical-align:middle}
+.catwrap i{width:9px;height:9px;border-radius:3px;flex:0 0 auto;display:block}
+select.catsel{padding:4px 8px;font-size:11px;border-radius:7px;min-width:136px;font-weight:700;-webkit-appearance:none;appearance:none}
+select.catsel:focus{outline:none}
+select.catsel.auto{border-style:dashed}
+select.catsel.manual{border-style:solid;font-weight:800}
 
 /* ---------- KPI BAND ---------- */
 .kpi-band{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:22px}
@@ -239,7 +245,9 @@ tr.clicavel.on{background:rgba(56,189,248,.14)}
   .hero .big{font-size:27px}
   .panel{padding:16px}
   th,td{padding:9px 10px}
-  select.catsel{min-width:112px;font-size:10.5px}
+  select.catsel{min-width:114px;font-size:10.5px}
+  .catwrap{gap:5px}
+  .catwrap i{width:8px;height:8px}
 }
 .scrim{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:1100;display:none}
 .scrim.on{display:block}
@@ -785,7 +793,7 @@ var CAT_REGRAS = [
   { cat:'Vestuário', termos:['roupas','loungerie','calcas','calças','tenis','tênis','camisa','vestuario','vestuário','shein','renner','riachuelo'] },
   { cat:'Eletrônicos', termos:['smartwatch','fone','relogio','relógio','celular','notebook','carregador','cabo usb'] },
   { cat:'Casa', termos:['multicoisas','mochila','moveis','móveis','decoracao','decoração','mercado','supermercado','atacadao','atacadão','assai','assaí','hortifruti'] },
-  { cat:'Alimentação', termos:['restaurante','alimentacao','alimentação','cervejaria','padaria','lanche','pizza','hamburguer','burger','ifood','cafe','café','sushi','milkshake','coca','pao','pão','cacau','borelli','mc com','shawarma','espeto','empada','acai','açaí','gelato','marcelinho','bacio','baccio','conveni','almoco','almoço'] },
+  { cat:'Alimentação', termos:['restaurante','alimentacao','alimentação','cervejaria','padaria','lanche','pizza','hamburguer','burger','ifood','99food','cafe','café','sushi','milkshake','coca','pao','pão','cacau','borelli','mc com','shawarma','espeto','empada','acai','açaí','gelato','marcelinho','bacio','baccio','conveni','almoco','almoço'] },
   { cat:'Transferências', termos:['wellington','cesar augusto','valdelice','yago mateus'] }
 ];
 
@@ -861,8 +869,24 @@ function esc(s){
     .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
-/* Normaliza para comparação: minúsculas, sem acento, sem espaço extra.
-   Tem que espelhar exatamente o chaveCat_ do Code.gs. */
+/* ============================================================
+   CORES DAS CATEGORIAS
+   ============================================================ */
+function hexRgba(hex, a){
+  var h = String(hex||'#64748b').replace('#','');
+  if(h.length === 3) h = h.charAt(0)+h.charAt(0)+h.charAt(1)+h.charAt(1)+h.charAt(2)+h.charAt(2);
+  var r = parseInt(h.substring(0,2),16);
+  var g = parseInt(h.substring(2,4),16);
+  var b = parseInt(h.substring(4,6),16);
+  if(isNaN(r)||isNaN(g)||isNaN(b)) return 'rgba(100,116,139,' + a + ')';
+  return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+}
+
+function corCategoria(cat){
+  return CAT_CORES[cat] || CAT_CORES['Outros'];
+}
+
+/* Normaliza para comparação. Tem que espelhar o chaveCat_ do Code.gs. */
 function normChave(desc){
   return String(desc||'')
     .normalize('NFD').replace(/[\u0300-\u036f]/g,'')
@@ -1566,7 +1590,7 @@ function renderComposicao(){
       var v = mes.categorias[c]||0;
       if(v <= 0) return;
       h += '<div class="cat"><span class="n">' + esc(c) + '</span>' +
-        '<div class="tr"><div class="fl" style="width:' + (maior>0? v/maior*100:0).toFixed(1) + '%;background:' + CAT_CORES[c] + '"></div></div>' +
+        '<div class="tr"><div class="fl" style="width:' + (maior>0? v/maior*100:0).toFixed(1) + '%;background:' + corCategoria(c) + '"></div></div>' +
         '<span class="vv">' + brl(v) + '</span><span class="pp">' + pct(soma>0? v/soma*100:0) + '</span></div>';
     });
     bars.innerHTML = h || '<p class="vazio">Sem gastos de cartão no mês.</p>';
@@ -1589,7 +1613,7 @@ function renderComposicao(){
     var labels = [], valores = [], cores = [];
     CAT_ORDEM.forEach(function(c){
       var v = mes.categorias[c]||0;
-      if(v>0){ labels.push(c); valores.push(v); cores.push(CAT_CORES[c]); }
+      if(v>0){ labels.push(c); valores.push(v); cores.push(corCategoria(c)); }
     });
     if(labels.length){
       chartMes = new Chart(cv, {
@@ -1801,9 +1825,6 @@ function renderCronograma(){
    HISTÓRICO
    ============================================================ */
 
-/* Lê uma linha da aba Backup tolerando os dois layouts já usados:
-   antigo: [Data, Cartão, Valor, Status, JSON]
-   novo:   [Cartão, JSON, Data, Status]                       */
 function lerLinhaBackup(linha){
   if(!linha || !linha.length) return null;
   var cols = linha.map(function(c){ return c===null||c===undefined ? '' : String(c); });
@@ -1935,7 +1956,6 @@ function lerHistorico(){
   return lista;
 }
 
-/* Série de apoio: aba Mensal, usada só quando não há nada no extrato nem no backup */
 function lerProjecao(){
   var out = [];
   (DB.mensal||[]).slice(1).forEach(function(r){
@@ -2136,10 +2156,11 @@ function renderHistDetalhe(sel){
       CAT_ORDEM.forEach(function(c){
         var v = mes.categorias[c]||0;
         if(v <= 0) return;
+        var cor = corCategoria(c);
         var on = histCatSel === c;
         h += '<div class="cat clicavel' + (on?' on':'') + '" onclick="verItensCategoria(\'' + esc(c) + '\')" title="Ver os itens de ' + esc(c) + '">' +
           '<span class="n">' + esc(c) + '</span>' +
-          '<div class="tr"><div class="fl" style="width:' + (maior>0? v/maior*100:0).toFixed(1) + '%;background:' + CAT_CORES[c] + '"></div></div>' +
+          '<div class="tr"><div class="fl" style="width:' + (maior>0? v/maior*100:0).toFixed(1) + '%;background:' + cor + '"></div></div>' +
           '<span class="vv">' + brl(v) + '</span><span class="pp">' + pct(soma>0? v/soma*100:0) + '</span></div>';
       });
       bars.innerHTML = h || '<p class="vazio">Sem categorias neste mês.</p>';
@@ -2153,7 +2174,7 @@ function renderHistDetalhe(sel){
       var labels = [], valores = [], cores = [];
       CAT_ORDEM.forEach(function(c){
         var v = mes.categorias[c]||0;
-        if(v>0){ labels.push(c); valores.push(v); cores.push(CAT_CORES[c]); }
+        if(v>0){ labels.push(c); valores.push(v); cores.push(corCategoria(c)); }
       });
       if(labels.length){
         chartHistCat = new Chart(cv, {
@@ -2178,9 +2199,10 @@ function renderHistDetalhe(sel){
         var v = mes.categorias[c]||0;
         if(v <= 0) return;
         var q = mes.itens.filter(function(i){ return i.cat===c; }).length;
+        var cor = corCategoria(c);
         var on = histCatSel === c;
         h2 += '<tr class="clicavel' + (on?' on':'') + '" onclick="verItensCategoria(\'' + esc(c) + '\')">' +
-          '<td><span class="pill" style="background:' + CAT_CORES[c] + '22;color:' + CAT_CORES[c] + '">' + esc(c) + '</span></td>' +
+          '<td><span class="pill" style="background:' + hexRgba(cor,.16) + ';color:' + cor + '">' + esc(c) + '</span></td>' +
           '<td class="num">' + brl(v) + '</td><td class="num">' + pct(somaCat>0? v/somaCat*100:0) + '</td><td class="num">' + q + '</td></tr>';
       });
       h2 += '<tr class="hl"><td>TOTAL</td><td class="num">' + brl(somaCat) + '</td><td class="num">100%</td><td class="num">' + mes.itens.length + '</td></tr>';
@@ -2189,16 +2211,29 @@ function renderHistDetalhe(sel){
   }
 }
 
-/* Seletor de categoria por linha, com opção de voltar ao automático */
+/* Seletor de categoria por linha.
+   A cor vem sempre da categoria efetiva, inclusive no modo Auto.
+   Ponto de cor ao lado, para o sinal não depender do render do campo.
+   Automático usa borda tracejada, manual usa borda sólida. */
 function seletorCategoria(item){
   var chave = normChave(item.desc);
   var manual = CAT_MANUAL[chave] || '';
-  var h = '<select class="catsel' + (manual ? ' manual' : '') + '" data-desc="' + esc(item.desc) + '" onchange="recategorizar(this)" title="Recategorizar esta descrição em todos os meses e gravar na planilha">';
-  h += '<option value=""' + (manual ? '' : ' selected') + '>Auto: ' + esc(item.catAuto) + '</option>';
+  var efetiva = manual || item.catAuto;
+  var cor = corCategoria(efetiva);
+
+  var h = '<span class="catwrap">';
+  h += '<i style="background:' + cor + ';box-shadow:0 0 8px ' + hexRgba(cor,.75) + '"></i>';
+  h += '<select class="catsel ' + (manual ? 'manual' : 'auto') + '"' +
+    ' data-desc="' + esc(item.desc) + '"' +
+    ' data-cat="' + esc(efetiva) + '"' +
+    ' style="border-color:' + hexRgba(cor, manual ? .62 : .42) + ';background:' + hexRgba(cor,.14) + ';color:' + cor + ';"' +
+    ' onchange="recategorizar(this)"' +
+    ' title="Recategorizar esta descrição em todos os meses e gravar na planilha">';
+  h += '<option value="" style="color:' + cor + '"' + (manual ? '' : ' selected') + '>Auto: ' + esc(item.catAuto) + '</option>';
   CAT_ORDEM.forEach(function(c){
     h += '<option value="' + esc(c) + '"' + (manual === c ? ' selected' : '') + '>' + esc(c) + '</option>';
   });
-  h += '</select>';
+  h += '</select></span>';
   return h;
 }
 
@@ -2231,10 +2266,9 @@ function renderHistItens(sel){
   if(lbl) lbl.textContent = itens.length + ' item(ns) · ' + brl(soma);
 
   var manuais = totalManuais();
-  var espelho = totalEspelho();
 
   var regua = '<div class="regua">' +
-    '<span class="txt">Troque a categoria no seletor de cada linha. A mudança vale para essa descrição em <b>todos os meses</b> e fica <b>gravada na planilha</b>, então acompanha você em qualquer aparelho.' +
+    '<span class="txt">Troque a categoria no seletor de cada linha. A mudança vale para essa descrição em <b>todos os meses</b> e fica <b>gravada na planilha</b>, então acompanha você em qualquer aparelho. Borda tracejada significa automático, borda sólida significa que você escolheu.' +
     (manuais ? ' Regras manuais ativas: <b>' + manuais + '</b>.' : '') +
     '</span>' +
     '<span style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
@@ -2266,13 +2300,6 @@ function renderHistItens(sel){
   }
 
   el.innerHTML = h;
-}
-
-function totalEspelho(){
-  var n = 0;
-  var esp = lerEspelho();
-  for(var k in esp) if(esp.hasOwnProperty(k)) n++;
-  return n;
 }
 
 /* Saídas do mês selecionado, vindas do extrato, com reconciliação do Backup */
@@ -2680,8 +2707,6 @@ function montarTabelas(){
     if(e.key === 'Escape'){ fecharMenu(); fecharModal(); }
   });
 
-  /* O navegador não decide mais se a sessão vale. Se houver token,
-     tenta usá-lo. Quem recusa é o servidor. */
   var token = null;
   try{ token = localStorage.getItem(TOKEN_KEY); }catch(e){ token = null; }
   if(token){
